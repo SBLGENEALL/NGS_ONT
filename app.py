@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 import base64
 import html
 import json
@@ -1195,6 +1196,30 @@ def _offer_latest_result() -> None:
         st.rerun()
 
 
+@st.fragment(run_every=1.0)
+def _show_running_batch() -> None:
+    active = st.session_state.get("running_batch")
+    if active is None:
+        return
+    job, progress, future = active
+    if not future.done():
+        done = progress["done"]
+        st.progress(min(done / job.sample_count, 1.0),
+                    text=f"{job.job_dir.name} · 완료 {done} / {job.sample_count} samples")
+        if st.button("이 분석 중지", key=f"stop_{job.job_dir.name}"):
+            if stop_batch_job(job):
+                st.info("중지 신호를 보냈습니다.")
+        return
+    try:
+        result = future.result()
+    except Exception as exc:
+        st.session_state["batch_run_error"] = str(exc)
+    else:
+        st.session_state["batch_result"] = {"job": job, "result": result}
+    del st.session_state["running_batch"]
+    st.rerun()
+
+
 def _batch_ont_tab(settings: dict[str, object]) -> None:
     st.title("Batch analysis")
     st.caption("폴더를 선택한 뒤 각 Reference에 분석할 ONT sample을 직접 지정하세요.")
@@ -1372,8 +1397,10 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
             f"분석 조합 {total_samples}개 선택 완료 · Reference {len(mappings)}개"
         )
 
+    active = st.session_state.get("running_batch")
     can_run = (
-        bool(mappings)
+        active is None
+        and bool(mappings)
         and not validation_errors
         and total_samples > 0
         and bool(project_name)
@@ -1381,11 +1408,12 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
     )
     if mappings and (not project_name or not user_name):
         st.warning("분석을 실행하려면 Project name과 User name을 입력하세요.")
-    running_jobs = active_batch_jobs(UI_RUN_ROOT)
+    running_jobs = [j for j in active_batch_jobs(UI_RUN_ROOT)
+                    if active is None or j.job_dir != active[0].job_dir]
     if running_jobs:
         _render_active_batch_jobs(running_jobs)
         can_run = False
-    else:
+    elif active is None:
         _offer_latest_result()
     depth = int(settings.get("screening_depth", BatchSettings.screening_depth))
     depth_label = f"{depth}×" if depth else "전체 reads (0)"
@@ -1459,40 +1487,40 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
                 raise BatchPreparationError(
                     "사용 기록을 저장할 수 없어 분석을 시작하지 못했습니다."
                 ) from exc
-            progress_box = st.empty()
-            progress_box.progress(0.0, text=f"완료 0 / {job.sample_count} samples")
-            completed = 0
+            progress = {"done": 0}
 
-            def show_line(line: str) -> None:
-                nonlocal completed
+            def record_progress(line: str) -> None:
                 if " Done: " in line:
-                    completed += 1
-                    progress_box.progress(
-                        min(1.0, completed / max(1, job.sample_count)),
-                        text=f"완료 {completed} / {job.sample_count} samples",
-                    )
+                    progress["done"] += 1
 
-            with st.spinner("Batch analysis 실행 중… 서버 로그는 분석 폴더의 pipeline.log에 저장됩니다."):
-                run_batch_job(REPOSITORY_ROOT, job, on_line=show_line)
-                result = collect_batch_results(job)
+            def analyze():
+                # No Streamlit calls here: Settings navigation can end the UI run.
+                try:
+                    run_batch_job(REPOSITORY_ROOT, job, on_line=record_progress)
+                    result = collect_batch_results(job)
+                except Exception:
+                    try:
+                        record_usage("FAILED")
+                    except OSError:
+                        pass
+                    raise
+                try:
+                    completed_at = record_usage("COMPLETED")
+                except OSError:
+                    completed_at = "기록 저장 실패"
+                result["audit"] = {
+                    "project_name": project_name, "user_name": user_name,
+                    "completed_at": completed_at,
+                }
+                return result
+
+            worker = ThreadPoolExecutor(max_workers=1)
             try:
-                completed_at = record_usage("COMPLETED")
-            except OSError:
-                completed_at = "기록 저장 실패"
-                st.warning("분석은 완료됐지만 사용 기록을 저장하지 못했습니다.")
-            result["audit"] = {
-                "project_name": project_name,
-                "user_name": user_name,
-                "completed_at": completed_at,
-            }
-            progress_box.success(f"{job.sample_count} samples 분석을 완료했습니다.")
-            st.session_state["batch_result"] = {"job": job, "result": result}
-        except BatchExecutionError:
-            try:
-                record_usage("FAILED")
-            except OSError:
-                pass
-            st.error("분석 실행 중 오류가 발생했습니다. 입력 파일과 설정을 확인하세요.")
+                future = worker.submit(analyze)
+                st.session_state["running_batch"] = (job, progress, future)
+            finally:
+                worker.shutdown(wait=False)
+            st.rerun()
         except (BatchPreparationError, SequenceValidationError, OSError) as exc:
             try:
                 record_usage("FAILED")
@@ -1500,6 +1528,11 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
                 pass
             st.error(str(exc))
 
+    if st.session_state.get("running_batch") is not None:
+        _show_running_batch()
+    error = st.session_state.pop("batch_run_error", None)
+    if error:
+        st.error(f"분석 실행 실패: {error}")
     batch_state = st.session_state.get("batch_result")
     if batch_state:
         _render_batch_results(batch_state["result"], batch_state["job"])
