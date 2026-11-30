@@ -771,7 +771,8 @@ def _result_status_html(status: str) -> str:
 
 def _render_batch_results(result: dict[str, object], job) -> None:
     st.divider()
-    st.subheader("Batch analysis results")
+    st.subheader("최근 완료한 분석 결과")
+    st.caption(f"실행 폴더 · {job.job_dir.name}")
     audit = result.get("audit", {})
     if isinstance(audit, dict) and audit:
         st.caption(
@@ -1048,7 +1049,6 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
     if st.session_state.get("loaded_reference_folder") != reference_reload:
         st.session_state["loaded_reference_folder"] = reference_reload
         st.session_state.pop("loaded_server_references", None)
-        st.session_state.pop("batch_result", None)
         _clear_batch_assignments()
         if reference_folder is not None:
             try:
@@ -1069,15 +1069,6 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
         ),
     )
     reference_names = [Path(item.name).name for item in reference_uploads]
-    reference_signature = tuple(
-        (Path(str(getattr(item, "name", ""))).name, int(getattr(item, "size", 0)))
-        for item in reference_uploads
-    )
-    previous_signature = st.session_state.get("batch_reference_signature")
-    if previous_signature != reference_signature:
-        st.session_state["batch_reference_signature"] = reference_signature
-        st.session_state.pop("batch_result", None)
-
     validation_errors: list[str] = []
     reference_rows: list[dict[str, object]] = []
     if len(set(reference_names)) != len(reference_names):
@@ -1122,7 +1113,6 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
     if st.session_state.get("loaded_ont_folder") != ont_reload:
         st.session_state["loaded_ont_folder"] = ont_reload
         st.session_state.pop("loaded_server_fastqs", None)
-        st.session_state.pop("batch_result", None)
         _clear_batch_assignments()
         if ont_folder is not None:
             try:
@@ -1162,14 +1152,6 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
                     placeholder="ONT sample 선택",
                 )
                 selected_by_reference[reference_file] = list(selected_ids)
-
-    assignment_signature = tuple(
-        (reference_file, tuple(sample_ids))
-        for reference_file, sample_ids in selected_by_reference.items()
-    )
-    if st.session_state.get("batch_assignment_signature") != assignment_signature:
-        st.session_state["batch_assignment_signature"] = assignment_signature
-        st.session_state.pop("batch_result", None)
 
     for reference_file in reference_names:
         sample_ids = selected_by_reference.get(reference_file, [])
