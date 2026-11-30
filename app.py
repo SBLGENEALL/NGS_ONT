@@ -7,6 +7,7 @@ import shutil
 import base64
 import html
 import json
+import math
 import os
 from pathlib import Path
 
@@ -279,10 +280,30 @@ def _analysis_settings(mode: str) -> dict[str, object]:
     if not isinstance(all_settings, dict):
         all_settings = {}
         st.session_state["saved_analysis_settings"] = all_settings
-    current = all_settings.get(mode)
-    if not isinstance(current, dict):
-        current = dict(DEFAULT_ANALYSIS_SETTINGS[mode])
-        all_settings[mode] = current
+    defaults = DEFAULT_ANALYSIS_SETTINGS[mode]
+    saved = all_settings.get(mode)
+    current = dict(defaults)
+    if isinstance(saved, dict):
+        current.update(saved)
+
+    # Older sessions can carry values outside the current form's widget bounds.
+    limits = {
+        "threads": (1, 64), "parallel_jobs": (1, 64), "screening_depth": (0, None),
+        "min_length": (0, None), "min_quality": (0, None),
+        "min_variant_quality": (0, None), "min_variant_depth": (0, None),
+        "min_af": (0, 1), "edge_margin": (0, None),
+    }
+    for key, (low, high) in limits.items():
+        default = defaults[key]
+        try:
+            number = float(current[key])
+            valid = math.isfinite(number) and low <= number and (high is None or number <= high)
+            if isinstance(default, int):
+                valid = valid and number.is_integer()
+            current[key] = type(default)(number) if valid else default
+        except (TypeError, ValueError, OverflowError):
+            current[key] = default
+    all_settings[mode] = current
     return current
 
 
