@@ -311,6 +311,10 @@ def _close_settings_page() -> None:
     st.session_state["show_analysis_settings"] = False
 
 
+def _remember_identity_field(field: str) -> None:
+    st.session_state[f"draft_{field}"] = st.session_state[field]
+
+
 def _open_settings_page() -> None:
     st.session_state["show_analysis_settings"] = True
 
@@ -1014,14 +1018,19 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
     with identity_columns[0]:
         project_name = st.text_input(
             "Project name",
-            value=str(settings.get("experiment_name", "")),
+            value=st.session_state.get("draft_batch_project_name", str(settings.get("experiment_name", ""))),
             key="batch_project_name",
+            on_change=_remember_identity_field,
+            args=("batch_project_name",),
             help="이번 분석을 구분할 프로젝트명을 입력합니다.",
         ).strip()
     with identity_columns[1]:
         user_name = st.text_input(
             "User name",
+            value=st.session_state.get("draft_batch_user_name", ""),
             key="batch_user_name",
+            on_change=_remember_identity_field,
+            args=("batch_user_name",),
             placeholder="분석자 이름",
             help="사용 기록에 남길 분석자 이름을 입력합니다.",
         ).strip()
