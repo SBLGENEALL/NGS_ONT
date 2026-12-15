@@ -140,19 +140,30 @@ def _clear_batch_assignments() -> None:
             st.session_state.pop(key, None)
 
 
-def _inside_server_root(path: Path) -> bool:
-    """Return True only for paths contained by the configured data root."""
+def _browser_paths(state_key: str) -> tuple[Path, tuple[Path, ...]]:
+    if state_key == "ont_browser":
+        sample = Path(os.environ.get("ONT_SAMPLE_ROOT") or "/var/lib/minknow/data")
+        try:
+            sample = sample.expanduser().resolve()
+            if sample.is_dir() and os.access(sample, os.R_OK | os.X_OK):
+                return sample, (sample, SERVER_DATA_ROOT)
+        except (OSError, RuntimeError):
+            pass
+    return SERVER_BROWSER_START, (SERVER_DATA_ROOT,)
+
+
+def _inside_server_root(path: Path, roots: tuple[Path, ...] = (SERVER_DATA_ROOT,)) -> bool:
     try:
-        path.resolve().relative_to(SERVER_DATA_ROOT)
-    except (OSError, ValueError):
+        resolved = path.resolve()
+        return any(resolved == root or root in resolved.parents for root in roots)
+    except (OSError, RuntimeError):
         return False
-    return True
 
 
 def _select_browser_folder(state_key: str, folder: Path) -> None:
     """Persist a validated browser folder and clear any previous selection."""
     resolved = folder.resolve()
-    if resolved.is_dir() and _inside_server_root(resolved):
+    if resolved.is_dir() and _inside_server_root(resolved, _browser_paths(state_key)[1]):
         st.session_state[f"{state_key}_current"] = str(resolved)
 
 
@@ -161,37 +172,38 @@ def _server_folder_browser(
     state_key: str,
     file_suffixes: tuple[str, ...],
 ) -> Path | None:
-    """Render a click-only server folder picker rooted at SERVER_DATA_ROOT."""
-    if not SERVER_DATA_ROOT.is_dir():
+    """Restrict each picker to its own configured folders."""
+    start, roots = _browser_paths(state_key)
+    if state_key == "ont_browser" and len(roots) == 1:
+        st.warning(f"MinKNOW 폴더에 접근할 수 없어 {start}에서 시작합니다.")
+    if not roots[0].is_dir():
         st.error("서버 data 폴더에 접근할 수 없습니다. 관리자에게 확인하세요.")
         return None
 
     current_raw = st.session_state.get(
-        f"{state_key}_current", str(SERVER_BROWSER_START)
+        f"{state_key}_current", str(start)
     )
     current = Path(str(current_raw)).expanduser().resolve()
-    if not current.is_dir() or not _inside_server_root(current):
-        current = SERVER_DATA_ROOT
+    if not current.is_dir() or not _inside_server_root(current, roots):
+        current = start if start.is_dir() else roots[0]
         st.session_state[f"{state_key}_current"] = str(current)
 
     selected_raw = st.session_state.get(f"{state_key}_selected")
     selected = Path(str(selected_raw)).resolve() if selected_raw else None
-    if selected is not None and (not selected.is_dir() or not _inside_server_root(selected)):
+    if selected is not None and (not selected.is_dir() or not _inside_server_root(selected, roots)):
         selected = None
         st.session_state.pop(f"{state_key}_selected", None)
 
     with st.container(border=True):
         st.markdown(f"**{title}**")
-        relative = current.relative_to(SERVER_DATA_ROOT)
-        shown_path = SERVER_DATA_ROOT if str(relative) == "." else SERVER_DATA_ROOT / relative
-        st.caption(f"현재 위치: {shown_path}")
+        st.caption(f"현재 위치: {current}")
 
         navigation = st.columns([1, 1, 3])
         with navigation[0]:
             st.button(
                 "⬆ 상위",
                 key=f"{state_key}_up",
-                disabled=current == SERVER_DATA_ROOT,
+                disabled=current in roots,
                 on_click=_select_browser_folder,
                 args=(state_key, current.parent),
                 use_container_width=True,
@@ -200,11 +212,22 @@ def _server_folder_browser(
             if st.button(
                 "⌂ 시작 위치",
                 key=f"{state_key}_root",
-                disabled=current == SERVER_BROWSER_START,
+                disabled=current == start,
                 use_container_width=True,
             ):
-                st.session_state[f"{state_key}_current"] = str(SERVER_BROWSER_START)
+                st.session_state[f"{state_key}_current"] = str(start)
                 st.rerun()
+
+        if len(roots) > 1 and SERVER_DATA_ROOT.is_dir():
+            with navigation[2]:
+                st.button(
+                    f"📁 {SERVER_DATA_ROOT}",
+                    key=f"{state_key}_data",
+                    disabled=current == SERVER_DATA_ROOT,
+                    on_click=_select_browser_folder,
+                    args=(state_key, SERVER_DATA_ROOT),
+                    use_container_width=True,
+                )
 
         try:
             child_folders = sorted(
