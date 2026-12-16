@@ -24,15 +24,36 @@ if [[ ! -x "$CONDA_ENV/bin/streamlit" ]]; then
 fi
 
 if [[ -f "$CONDA_BASE/etc/profile.d/conda.sh" ]]; then
+    # Conda activation hooks may read unset variables (e.g. PS1).
+    set +u
     # shellcheck disable=SC1091
     source "$CONDA_BASE/etc/profile.d/conda.sh"
     conda activate "$CONDA_ENV"
+    set -u
 else
     export PATH="$CONDA_ENV/bin:$PATH"
     export CONDA_PREFIX="$CONDA_ENV"
 fi
 
 cd "$PROJECT_DIR"
+if [[ "${1:-}" == "--check" ]]; then
+    echo "Project: $PWD"
+    echo "Environment: $CONDA_ENV"
+    "$CONDA_ENV/bin/python" -B - <<'PY'
+from pathlib import Path
+from ont_ui import batch
+print("Batch module:", batch.__file__)
+print("Reference formats:", batch.REFERENCE_SUFFIXES)
+if Path(batch.__file__).resolve() != Path("ont_ui/batch.py").resolve():
+    raise SystemExit("Unexpected batch module path")
+if ".dna" not in batch.REFERENCE_SUFFIXES or not hasattr(batch, "_snapgene_reference"):
+    raise SystemExit("Update ont_ui/batch.py")
+if "SnapGene (.dna)" not in Path("app.py").read_text(encoding="utf-8"):
+    raise SystemExit("Update app.py")
+print("SnapGene support on disk: OK (no restart)")
+PY
+    exit 0
+fi
 chmod +x launch_ui.sh run_ui.sh run_pipeline.sh
 mkdir -p "$LOG_ROOT" "$UI_RUN_ROOT"
 printf '%s\tUI_LAUNCH\t%s\n' "$LAUNCHED_AT" "${LAUNCH_USER:-unknown}" \
