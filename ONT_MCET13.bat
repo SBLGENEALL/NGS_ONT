@@ -14,7 +14,7 @@ if errorlevel 1 (
 set "SERVER_USER=MCET13"
 set "LOCAL_PORT=18513"
 set "REMOTE_PORT=8513"
-set "REMOTE_SCRIPT=/data/user/MCET13/04_ONT/NGS_ONT_team/mcet13.sh"
+set "REMOTE_SCRIPT=/home/MCET13/NGS_ONT/mcet13.sh"
 set "UI_URL=http://127.0.0.1:%LOCAL_PORT%"
 set "MOBA_PATH="
 
