@@ -11,6 +11,7 @@ from ont_ui.batch import (
     barcode_from_upload_name,
     build_sample_results_zip,
     natural_key,
+    parse_uploaded_reference,
     prepare_batch_job,
     server_fastq_uploads,
     server_reference_uploads,
@@ -284,6 +285,39 @@ class BatchTests(unittest.TestCase):
                 [sample["reference_file"] for sample in manifest["samples"]],
                 ["a.fasta", "a.fasta", "b.fasta"],
             )
+
+
+class SnapGeneInputTests(unittest.TestCase):
+    @staticmethod
+    def packet(tag, data):
+        return bytes([tag]) + len(data).to_bytes(4, "big") + data
+
+    def test_mixed_server_folder_and_staged_reference(self):
+        header = self.packet(9, b"SnapGene\x00\x01\x00\x0f\x00\x13")
+        data = header + self.packet(16, self.packet(0, b"\x03TTTT"))
+        data += self.packet(0, b"\x03acgtNRY") + self.packet(10, b"<Features/>")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "2. promoter_UTR.DNA"
+            source.write_bytes(data)
+            (root / "10. ref.fa").write_text(">control\nACGT")
+            files = server_reference_uploads(str(root))
+            self.assertEqual([x.name for x in files], [source.name, "10. ref.fa"])
+            reads = [Upload("Clone_A/reads.fastq", b"@a\nACGT\n+\nIIII\n")]
+            rows = [{"reference": source.name, "samples": [{"name": "Clone_A", "files": reads}]}]
+            job = prepare_batch_job(root / "runs", files, reads, rows, BatchSettings("server"))
+            staged, = (job.job_dir / "staged" / "references").rglob("*.fasta")
+            self.assertEqual(staged.read_text().splitlines()[1:], ["ACGTNRY"])
+            self.assertEqual(source.read_bytes(), data)
+
+    def test_invalid_snapgene_inputs(self):
+        header = self.packet(9, b"SnapGene\x00\x01\x00\x0f\x00\x13")
+        dna = self.packet(0, b"\x02acgt")
+        for data in (b"not DNA", header, header + dna[:-1], header + dna * 2,
+                     header + self.packet(0, b"\x03"), header + self.packet(0, b"\x03A!"),
+                     header + dna + b"\xff"):
+            with self.subTest(data=data), self.assertRaisesRegex(BatchPreparationError, "bad.dna"):
+                parse_uploaded_reference(Upload("bad.dna", data))
 
 
 if __name__ == "__main__":
