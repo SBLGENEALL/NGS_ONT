@@ -26,7 +26,14 @@ MobaXterm 탐색, SSH tunnel, `NGS_ONT_env`, Streamlit 재시작 및
 `ont_one_click.sh`에 모아 두었습니다.
 
 **Batch analysis**는 `/data` 하위에서 이동할 수 있는 folder browser를 제공합니다.
-Reference 폴더와 ONT 결과 상위 폴더를 각각 선택하면 FASTA와 FASTQ를 검색합니다.
+Reference 폴더와 ONT 결과 상위 폴더를 각각 선택하면 Reference와 FASTQ를 검색합니다.
+UI의 Reference 입력은 SnapGene .dna, FASTA(.fasta/.fa/.fna), .txt를 지원합니다.
+SnapGene_UTR 결과는 Results 폴더 안의 **individual** 폴더를 선택하세요.
+하위 폴더도 검색하므로 all_45.fasta 같은 다중 서열 파일은 선택 범위에서 제외하세요.
+.dna의 주 DNA 서열만 저장된 시작점과 방향 그대로 작업용 FASTA로 변환합니다.
+원본 파일은 수정하지 않고 feature, primer, alignment는 분석에 사용하지 않습니다.
+원형 여부는 기존 분석 설정을 따릅니다. 별도 설치는 필요 없습니다.
+명령줄 파이프라인의 직접 입력 형식은 기존과 같습니다.
 이름이나 순서에 따른 자동 연결은 하지 않으며, 각 Reference에 분석할 ONT sample을
 사용자가 직접 선택합니다. 한 sample을 여러 Reference와 비교하는 것도 가능합니다.
 표준 ONT run 폴더에 `fastq_pass`가 있으면 그 안의 passing FASTQ만 분석하며,
