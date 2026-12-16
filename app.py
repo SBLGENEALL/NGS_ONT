@@ -22,6 +22,7 @@ except (ImportError, ModuleNotFoundError):
 else:
     PYARROW_AVAILABLE = True
 
+from ont_ui.consensus_zip import final_consensus_zip
 from ont_ui.audit import append_usage_event
 from ont_ui.batch import (
     BatchExecutionError,
@@ -873,6 +874,26 @@ def _render_batch_results(result: dict[str, object], job) -> None:
         mime="text/csv",
         type="primary",
     )
+    result_root = result.get("result_root")
+    if samples and result_root:
+        names = list(dict.fromkeys(str(item["sample_name"]) for item in samples))
+        archive, skipped = final_consensus_zip(Path(result_root), names)
+        if archive:
+            st.download_button(
+                f"Final consensus FASTA 일괄 다운로드 (ZIP) · {len(names) - len(skipped)}/{len(names)}개",
+                data=archive,
+                file_name=f"{job.experiment_name}_final_consensus.zip",
+                mime="application/zip",
+                key=f"final_consensus_all_{job.job_dir.name}",
+                on_click="ignore",
+                help="상태와 관계없이 생성된 최종 FASTA만 포함합니다. Raw consensus는 제외합니다.",
+            )
+        if skipped:
+            st.warning(f"최종 FASTA가 없거나 읽을 수 없어 {len(skipped)}개를 제외했습니다.")
+            with st.expander("제외된 샘플 확인"):
+                st.text("\n".join(skipped))
+    elif samples:
+        st.info("최종 FASTA 결과 폴더를 찾을 수 없습니다.")
     with st.expander(
         "Intermediate QC 및 결과 파일",
         expanded=False,
