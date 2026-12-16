@@ -26,6 +26,7 @@ from ont_ui.audit import append_usage_event
 from ont_ui.batch import (
     BatchExecutionError,
     BatchPreparationError,
+    REFERENCE_SUFFIXES,
     BatchSettings,
     ServerPathUpload,
     build_sample_results_zip,
@@ -40,7 +41,9 @@ from ont_ui.batch import (
 )
 from ont_ui.fastq_qc import load_fastq_qc
 from ont_ui.sequences import (
+    SequenceRecord,
     SequenceValidationError,
+    parse_single_sequence,
     sanitize_name,
 )
 
@@ -484,6 +487,11 @@ def _uploaded_text(uploaded) -> str:
 
 def _sequence_from_inputs(uploaded, pasted: str, default_name: str) -> SequenceRecord:
     if uploaded is not None:
+        if Path(uploaded.name).suffix.lower() == ".dna":
+            try:
+                return parse_uploaded_reference(uploaded)
+            except BatchPreparationError as exc:
+                raise SequenceValidationError(str(exc)) from exc
         default_name = Path(uploaded.name).name.split(".")[0] or default_name
         return parse_single_sequence(_uploaded_text(uploaded), default_name=default_name)
     return parse_single_sequence(pasted, default_name=default_name)
@@ -1086,7 +1094,7 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
 
     reference_panel = st.container(border=True)
     reference_panel.markdown("### 2 · Reference 입력")
-    reference_panel.caption("분석 기준이 되는 FASTA 파일이 들어 있는 폴더를 선택하세요.")
+    reference_panel.caption("Reference 폴더를 선택하세요. SnapGene (.dna), FASTA, TXT 파일을 지원합니다.")
     reference_is_selected = bool(st.session_state.get("reference_browser_selected"))
     with reference_panel.expander(
         "Reference 폴더 탐색",
@@ -1095,7 +1103,7 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
         reference_folder = _server_folder_browser(
             "서버 폴더",
             "reference_browser",
-            (".fasta", ".fa", ".fna", ".txt"),
+            REFERENCE_SUFFIXES,
         )
     reference_reload = (
         str(reference_folder) if reference_folder else None,
@@ -1371,10 +1379,10 @@ def _raw_ont_tab(settings: dict[str, object]) -> None:
         )
 
     reference_file = st.file_uploader(
-        "Reference FASTA or text",
-        type=["fasta", "fa", "fna", "txt"],
+        "Reference SnapGene (.dna), FASTA or text",
+        type=[ext[1:] for ext in REFERENCE_SUFFIXES],
         key="raw_ref_file",
-        help="Upload one reference plasmid sequence in FASTA or plain-text format.",
+        help="Upload one reference plasmid sequence in SnapGene (.dna), FASTA or plain-text format.",
     )
     reference_text = st.text_area(
         "Or paste reference DNA",
