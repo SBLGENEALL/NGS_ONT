@@ -2,11 +2,11 @@
 
 MCET03과 같은 서버에서 별도 Linux 계정 MCET13으로 접속합니다. MCET03의 실행 파일과 결과 폴더는 변경하지 않습니다.
 
-1. 이 브랜치 전체를 ZIP으로 받아 압축을 풉니다. MCET13으로 MobaXterm에 로그인하고 app.py와 mcet13.sh가 바로 아래에 있도록 프로젝트를 /home/MCET13/NGS_ONT 에 복사합니다. 개인 분석 결과나 암호, SSH 키는 복사하지 않습니다. 셸 파일은 LF 형식을 유지하세요.
+1. 이 브랜치 전체를 ZIP으로 받아 압축을 풉니다. MCET13으로 MobaXterm에 로그인하고 app.py와 MCET13.sh가 바로 아래에 있도록 프로젝트를 /home/MCET13/NGS_ONT 에 복사합니다. 개인 분석 결과나 암호, SSH 키는 복사하지 않습니다. 셸 파일은 LF 형식을 유지하세요.
 2. MCET13 터미널에서 아래 명령으로 점검합니다.
 
     cd /home/MCET13/NGS_ONT
-    bash mcet13.sh --check
+    bash MCET13.sh --check
 
 3. Windows 공용 PC에 ONT_MCET13.bat을 복사합니다. 매번 서버 주소를 입력하지 않으려면 BAT의 첫 SERVER_HOST 설정을 기존 MobaXterm 서버 주소로 바꾸거나 Windows 사용자 환경 변수 ONT_SERVER_HOST에 주소만 저장하세요. 암호는 MobaXterm에서 입력합니다.
 4. BAT를 실행하고 SSH 터널 탭을 열어 둡니다. 브라우저 주소는 http://127.0.0.1:18513 입니다. 팀 PC 사용 후에는 브라우저와 터널 탭을 닫아 주세요. 서버 UI는 유지됩니다. 재접속은 실행 중인 분석을 재시작하지 않습니다.
