@@ -3,6 +3,60 @@
 Oxford Nanopore MinION으로 시퀀싱한 결과(fastq)를 reference FASTA(벡터맵)에
 매핑하고, BAM/consensus FASTA/VCF/리포트를 생성하는 파이프라인입니다.
 
+## 로컬 웹 UI: ONT Plasmid Analyzer
+
+명령어 없이 브라우저에서 분석할 수 있는 오프라인 Streamlit UI가 포함되어
+있습니다. 데이터와 분석은 Linux 서버 내부에서만 처리되며 Windows 사용자는
+Chrome/Edge로 서버 주소에 접속합니다.
+
+```bash
+conda env update -n NGS_ONT_env -f environment.yml
+conda activate NGS_ONT_env
+./run_ui.sh
+```
+
+브라우저에서 `http://<Linux-server-IP>:8501`을 열면 **Batch analysis** 화면이
+바로 표시됩니다. `Analysis settings` 버튼을 누르면 설정이 중앙 작업공간에
+표시되며, 각 `?` 도움말에 커서를 올리면 설명을
+확인할 수 있습니다. 앱은 일관된 light theme와 브랜드 그라데이션 sidebar를 사용합니다.
+
+회사 Windows PC에서는 `ONT_Plasmid_Analyzer_One_Click.bat`을 더블클릭하면
+MobaXterm 탐색, SSH tunnel, `NGS_ONT_env`, Streamlit 재시작 및
+`http://127.0.0.1:18502` 열기가 한 번에 진행됩니다. Server 쪽 실행 설정은
+`ont_one_click.sh`에 모아 두었습니다.
+
+**Batch analysis**는 `/data` 하위에서 이동할 수 있는 folder browser를 제공합니다.
+Reference 폴더와 ONT 결과 상위 폴더를 각각 선택하면 Reference와 FASTQ를 검색합니다.
+UI의 Reference 입력은 SnapGene .dna, FASTA(.fasta/.fa/.fna), .txt를 지원합니다.
+SnapGene_UTR 결과는 Results 폴더 안의 **individual** 폴더를 선택하세요.
+하위 폴더도 검색하므로 all_45.fasta 같은 다중 서열 파일은 선택 범위에서 제외하세요.
+.dna의 주 DNA 서열만 저장된 시작점과 방향 그대로 작업용 FASTA로 변환합니다.
+원본 파일은 수정하지 않고 feature, primer, alignment는 분석에 사용하지 않습니다.
+원형 여부는 기존 분석 설정을 따릅니다. 별도 설치는 필요 없습니다.
+명령줄 파이프라인의 직접 입력 형식은 기존과 같습니다.
+이름이나 순서에 따른 자동 연결은 하지 않으며, 각 Reference에 분석할 ONT sample을
+사용자가 직접 선택합니다. 한 sample을 여러 Reference와 비교하는 것도 가능합니다.
+표준 ONT run 폴더에 `fastq_pass`가 있으면 그 안의 passing FASTQ만 분석하며,
+`fastq_fail`, `other_reports`, `pod5_*`는 자동으로 제외합니다.
+`barcode13`뿐 아니라 MinKNOW에서 지정한 sample alias와 FASTQ 파일명도 Sample ID로
+인식합니다. 대용량 FASTQ는 browser로 전송하거나 복사하지 않고 server에서 직접
+연결합니다. 기본 read QC는 `500 bp / Q10`이며 coverage가 부족할 때만
+`300 bp / Q8` 완화를 고려합니다. 설치·화면·결과 해석은
+[`UI_GUIDE.md`](UI_GUIDE.md)를 참고하세요.
+
+분석 화면에서 입력한 Project name, User name과 KST 시작·완료·실패 시각은
+`usage_logs/analysis_usage.csv`에 기록됩니다. `.bat`으로 실제 UI를 시작한 시각과
+Windows 사용자명은 `usage_logs/ui_access.log`에 남습니다.
+
+Variant calling은 설치된 bcftools가 지원하면 `ont-sup` profile을 사용합니다.
+구버전에서는 indel calling을 유지하는 호환 옵션을 사용하며, primary VCF가 비어도
+samtools consensus에서 Reference와 차이가 확인되면 해당 mutation을 `REVIEW`로 표시합니다.
+
+분석 결과의 `Intermediate QC 및 결과 파일`은 기본적으로 접혀 있습니다. Sample 하나를
+선택하면 Merge, QC, Mapping, Raw consensus, Variant calling, Final result의 6단계 상태와
+핵심 QC만 표시합니다. 대용량 전체 결과는 요청할 때만 sample별 ZIP으로 생성합니다.
+
+
 ## 핵심 아이디어: 폴더명 기반 자동 매칭
 
 `references/`와 `data/` 아래에 **"날짜_실험명" 폴더를 같은 이름으로** 만들어

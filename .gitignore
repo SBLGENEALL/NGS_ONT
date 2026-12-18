@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime data and outputs (never commit sequence/read data)
+ui_runs/
+results/
+
+# Local Streamlit state
+.streamlit/secrets.toml
+
+# Optional internal branding (keep company-approved assets off public GitHub)
+branding.local.json
+branding_logo.svg
+branding_logo.png
+branding_sidebar_logo.svg
+branding_sidebar_logo.png
+
+# Local UI launcher state
+.ont_ui.pid
+ui_launcher.log
+Launch_ONT_UI_Remote.cmd
+
+# Local audit records (generated at runtime)
+usage_logs/

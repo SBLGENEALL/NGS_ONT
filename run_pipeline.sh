@@ -51,13 +51,26 @@ read_cfg() {
     if [[ -z "$val" ]]; then echo "$default"; else echo "$val"; fi
 }
 
-REF_ROOT="$SCRIPT_DIR/$(read_cfg references_dir references)"
-DATA_ROOT="$SCRIPT_DIR/$(read_cfg data_dir data)"
-RESULTS_ROOT="$SCRIPT_DIR/$(read_cfg results_dir results)"
+resolve_cfg_path() {
+    local value="$1"
+    if [[ "$value" == /* ]]; then
+        echo "$value"
+    else
+        echo "$SCRIPT_DIR/$value"
+    fi
+}
+
+# Relative paths remain relative to the repository for backwards
+# compatibility. Absolute paths are accepted so the local UI can create an
+# isolated job without modifying the normal references/data/results folders.
+REF_ROOT="$(resolve_cfg_path "$(read_cfg references_dir references)")"
+DATA_ROOT="$(resolve_cfg_path "$(read_cfg data_dir data)")"
+RESULTS_ROOT="$(resolve_cfg_path "$(read_cfg results_dir results)")"
 PRESET="$(read_cfg minimap2_preset map-ont)"
 THREADS="$(read_cfg threads 4)"
 MIN_LEN="$(read_cfg min_read_length 0)"
 MIN_QUAL="$(read_cfg min_read_quality 0)"
+SCREENING_DEPTH="$(read_cfg screening_depth 0)"
 VARIANT_CALLER="$(read_cfg variant_caller bcftools)"
 PARALLEL_JOBS="$(read_cfg parallel_jobs 1)"
 PILON_JAR="$(read_cfg pilon_jar "")"
@@ -68,10 +81,18 @@ PILON_MEM="$(read_cfg pilon_mem 16G)"
 
 RUN_TIMESTAMP="$(date +%y%m%d_%H%M)"
 
-# bcftools mpileup supports a "-X ont" config preset in newer versions.
-BCFTOOLS_PLATFORM_OPT=""
-if command -v bcftools >/dev/null 2>&1 && bcftools mpileup 2>&1 | grep -qE -- '-X|--config'; then
-    BCFTOOLS_PLATFORM_OPT="-X ont"
+# Prefer the modern ONT SUP profile when the installed bcftools provides it.
+# The legacy `-X ont` profile contains `-I` (skip indels), so it must not be
+# used for a plasmid SNP/indel analyser. Older versions use compatible options
+# which keep indel calling enabled.
+BCFTOOLS_PLATFORM_MODE="compatible"
+BCFTOOLS_PROFILE="ONT compatible (-B -Q5)"
+if command -v bcftools >/dev/null 2>&1; then
+    BCFTOOLS_CONFIGS="$(bcftools mpileup -X list 2>&1 || true)"
+    if grep -qE '(^|[[:space:],])ont-sup([[:space:],]|$)' <<< "$BCFTOOLS_CONFIGS"; then
+        BCFTOOLS_PLATFORM_MODE="ont-sup"
+        BCFTOOLS_PROFILE="ont-sup"
+    fi
 fi
 
 echo "==================================================================="
@@ -80,6 +101,7 @@ echo "   references  : $REF_ROOT"
 echo "   data        : $DATA_ROOT"
 echo "   results     : $RESULTS_ROOT"
 echo "   preset      : $PRESET   threads/sample: $THREADS   parallel samples: $PARALLEL_JOBS"
+echo "   bcftools    : $BCFTOOLS_PROFILE"
 echo "==================================================================="
 
 mkdir -p "$RESULTS_ROOT"
@@ -163,7 +185,9 @@ process_one() {
         REF_NAMES+=("${rf%.*}")
     done
 
-    local READ_FIND_EXPR=( -type f \( -iname "*.fastq.gz" -o -iname "*.fastq" -o -iname "*.fq.gz" -o -iname "*.fq" -o -iname "*.gz" \) )
+    # Batch UI stages uploaded reads as symbolic links. Accept both regular
+    # files and links so those reads are not skipped before mapping.
+    local READ_FIND_EXPR=( \( -type f -o -type l \) \( -iname "*.fastq.gz" -o -iname "*.fastq" -o -iname "*.fq.gz" -o -iname "*.fq" -o -iname "*.gz" \) )
 
     strip_read_ext() {
         local n="$1"
@@ -232,35 +256,75 @@ process_one() {
     # 1. Merge reads
     local MERGED_FASTQ="$SAMPLE_DIR/${REF_NAME}.merged.fastq.gz"
     if [[ ! -s "$MERGED_FASTQ" ]]; then
-        echo "$LOG [1/5] Merging ${#FASTQ_FILES[@]} read file(s) -> $(basename "$MERGED_FASTQ")"
-        : > "${MERGED_FASTQ%.gz}.tmp"
+        echo "$LOG [1/6] Merging ${#FASTQ_FILES[@]} read file(s) -> $(basename "$MERGED_FASTQ")"
+        local merged_tmp
+        merged_tmp=$(mktemp "$SAMPLE_DIR/.merged.XXXXXXXX")
         for f in "${FASTQ_FILES[@]}"; do
-            if [[ "$f" == *.gz ]]; then
-                zcat "$f" >> "${MERGED_FASTQ%.gz}.tmp"
+            if [[ "${f,,}" == *.gz ]]; then
+                cat -- "$f"
             else
-                cat "$f" >> "${MERGED_FASTQ%.gz}.tmp"
+                gzip -1c -- "$f"
             fi
-        done
-        gzip -c "${MERGED_FASTQ%.gz}.tmp" > "$MERGED_FASTQ"
-        rm -f "${MERGED_FASTQ%.gz}.tmp"
+        done > "$merged_tmp"
+        mv -- "$merged_tmp" "$MERGED_FASTQ"
     else
-        echo "$LOG [1/5] Merged reads already exist, skipping"
+        echo "$LOG [1/6] Merged reads already exist, skipping"
     fi
 
     # 2. Optional QC filtering with NanoFilt
     local READS_FOR_MAPPING="$MERGED_FASTQ"
-    if [[ "$MIN_LEN" -gt 0 || "$MIN_QUAL" -gt 0 ]] && command -v NanoFilt >/dev/null 2>&1; then
-        local FILTERED_FASTQ="$SAMPLE_DIR/${REF_NAME}.filtered.fastq.gz"
-        echo "$LOG [2/5] QC filtering (length>=$MIN_LEN, quality>=$MIN_QUAL) -> $(basename "$FILTERED_FASTQ")"
-        zcat "$MERGED_FASTQ" | NanoFilt -l "$MIN_LEN" -q "$MIN_QUAL" | gzip > "$FILTERED_FASTQ"
-        READS_FOR_MAPPING="$FILTERED_FASTQ"
+    local FILTERED_FASTQ=""
+    if [[ "$MIN_LEN" -gt 0 || "$MIN_QUAL" -gt 0 ]]; then
+        if command -v NanoFilt >/dev/null 2>&1; then
+            FILTERED_FASTQ="$SAMPLE_DIR/${REF_NAME}.filtered.fastq.gz"
+            echo "$LOG [2/6] QC filtering (length>=$MIN_LEN, quality>=$MIN_QUAL) -> $(basename "$FILTERED_FASTQ")"
+            zcat "$MERGED_FASTQ" | NanoFilt -l "$MIN_LEN" -q "$MIN_QUAL" | gzip -1 > "$FILTERED_FASTQ"
+            READS_FOR_MAPPING="$FILTERED_FASTQ"
+        else
+            echo "$LOG [2/6] WARNING: NanoFilt not found; requested QC filtering was skipped" >&2
+        fi
     else
-        echo "$LOG [2/5] QC filtering skipped"
+        echo "$LOG [2/6] QC filtering disabled"
+    fi
+
+    # Persist compact read-QC metrics once so Streamlit never has to rescan a
+    # large FASTQ on every page refresh.
+    local FASTQ_QC_JSON="$SAMPLE_DIR/${REF_NAME}.fastq_qc.json"
+    local FASTQ_QC_ARGS=(
+        --merged "$MERGED_FASTQ"
+        --output "$FASTQ_QC_JSON"
+    )
+    if [[ -n "$FILTERED_FASTQ" && -s "$FILTERED_FASTQ" ]]; then
+        FASTQ_QC_ARGS+=(--filtered "$FILTERED_FASTQ")
+    fi
+    local sampled_tmp="" reference_bases
+    if (( SCREENING_DEPTH > 0 )); then
+        reference_bases=$(awk '!/^>/{gsub(/[[:space:]]/, ""); n+=length} END{print n+0}' "$REF_PATH")
+        sampled_tmp=$(mktemp "$SAMPLE_DIR/.screening.XXXXXXXX")
+        FASTQ_QC_ARGS+=(--target-bases "$(( SCREENING_DEPTH * reference_bases ))" --sample-out "$sampled_tmp")
+    fi
+    if python "$SCRIPT_DIR/ont_ui/fastq_qc.py" "${FASTQ_QC_ARGS[@]}"; then
+        if [[ -n "$sampled_tmp" ]]; then
+            if [[ -s "$sampled_tmp" ]]; then
+                READS_FOR_MAPPING="$SAMPLE_DIR/${REF_NAME}.screening.fastq.gz"
+                mv -- "$sampled_tmp" "$READS_FOR_MAPPING"
+            else
+                rm -f -- "$sampled_tmp"
+            fi
+        fi
+        echo "$LOG [2/6] Read QC summary -> $(basename "$FASTQ_QC_JSON")"
+    else
+        if (( SCREENING_DEPTH > 0 )); then
+            rm -f -- "$sampled_tmp"
+            echo "$LOG [ERROR] Cannot prepare screening input" >&2
+            return 1
+        fi
+        echo "$LOG [2/6] WARNING: Read QC summary could not be generated" >&2
     fi
 
     # 3. Map to reference with minimap2, sort/index with samtools
     local SORTED_BAM="$SAMPLE_DIR/${REF_NAME}.sorted.bam"
-    echo "$LOG [3/5] Mapping -> $(basename "$SORTED_BAM")"
+    echo "$LOG [3/6] Mapping -> $(basename "$SORTED_BAM")"
     minimap2 -ax "$PRESET" -t "$THREADS" "$REF_PATH" "$READS_FOR_MAPPING" \
         | samtools sort -@ "$THREADS" -o "$SORTED_BAM" -
     samtools index "$SORTED_BAM"
@@ -269,13 +333,13 @@ process_one() {
 
     # 4. Raw samtools consensus: useful for ambiguous N inspection
     local SAMTOOLS_CONSENSUS_FASTA="$SAMPLE_DIR/${REF_NAME}.samtools.consensus.fasta"
-    echo "$LOG [4/5] Building raw samtools consensus -> $(basename "$SAMTOOLS_CONSENSUS_FASTA")"
+    echo "$LOG [4/6] Building raw samtools consensus -> $(basename "$SAMTOOLS_CONSENSUS_FASTA")"
     samtools consensus -a -f fasta "$SORTED_BAM" > "$SAMTOOLS_CONSENSUS_FASTA"
     sed -i "1s/.*/>${REF_NAME}_samtools_consensus/" "$SAMTOOLS_CONSENSUS_FASTA"
 
     # 5. Variant calling
     local VCF="$SAMPLE_DIR/${REF_NAME}.vcf.gz"
-    echo "$LOG [5/5] Calling variants ($VARIANT_CALLER) -> $(basename "$VCF")"
+    echo "$LOG [5/6] Calling variants ($VARIANT_CALLER) -> $(basename "$VCF")"
     if [[ "$VARIANT_CALLER" == "medaka" ]] && command -v medaka_haploid_variant >/dev/null 2>&1; then
         medaka_haploid_variant -i "$READS_FOR_MAPPING" -r "$REF_PATH" -o "$SAMPLE_DIR/medaka"
         cp "$SAMPLE_DIR/medaka/medaka.annotated.vcf" "$SAMPLE_DIR/${REF_NAME}.vcf" 2>/dev/null || true
@@ -303,7 +367,14 @@ process_one() {
             fi
         fi
     else
-        bcftools mpileup $BCFTOOLS_PLATFORM_OPT -f "$REF_PATH" "$SORTED_BAM" 2>/dev/null \
+        # FORMAT/DP and FORMAT/AD let the UI calculate per-call depth and
+        # alternate-allele fraction instead of relying on QUAL alone.
+        local BCFTOOLS_PLATFORM_ARGS=(-B -Q 5)
+        if [[ "$BCFTOOLS_PLATFORM_MODE" == "ont-sup" ]]; then
+            BCFTOOLS_PLATFORM_ARGS=(-X ont-sup)
+        fi
+        bcftools mpileup "${BCFTOOLS_PLATFORM_ARGS[@]}" -Ou \
+            -a FORMAT/DP,FORMAT/AD -f "$REF_PATH" "$SORTED_BAM" \
             | bcftools call --ploidy 1 -mv -Oz -o "$VCF"
         bcftools index -f "$VCF"
     fi
@@ -313,11 +384,11 @@ process_one() {
     #    ambiguous/homopolymer sites remain as the reference base.
     local FINAL_CONSENSUS_FASTA="$SAMPLE_DIR/${REF_NAME}.consensus.fasta"
     if [[ -s "$VCF" ]]; then
-        echo "$LOG [6/5] Building final VCF-guided consensus -> $(basename "$FINAL_CONSENSUS_FASTA")"
+        echo "$LOG [6/6] Building final VCF-guided consensus -> $(basename "$FINAL_CONSENSUS_FASTA")"
         bcftools consensus -f "$REF_PATH" "$VCF" > "$FINAL_CONSENSUS_FASTA"
         sed -i "1s/.*/>${REF_NAME}/" "$FINAL_CONSENSUS_FASTA"
     else
-        echo "$LOG [6/5] No VCF found; copying reference as final consensus -> $(basename "$FINAL_CONSENSUS_FASTA")"
+        echo "$LOG [6/6] No VCF found; copying reference as final consensus -> $(basename "$FINAL_CONSENSUS_FASTA")"
         cp "$REF_PATH" "$FINAL_CONSENSUS_FASTA"
         sed -i "1s/.*/>${REF_NAME}/" "$FINAL_CONSENSUS_FASTA"
     fi
@@ -327,12 +398,15 @@ process_one() {
     local MAPPED MEAN_DEPTH N_COUNT
     MAPPED=$(grep "mapped (" "$SAMPLE_DIR/${REF_NAME}.flagstat.txt" | head -1)
     MEAN_DEPTH=$(awk '{sum+=$3; n++} END {if (n>0) printf "%.2f", sum/n; else print "0"}' "$SAMPLE_DIR/${REF_NAME}.depth.txt")
-    N_COUNT=$(grep -v '^>' "$SAMTOOLS_CONSENSUS_FASTA" | tr -d '\n' | grep -o 'N' | wc -l | tr -d '[:space:]')
+    N_COUNT=$(awk '!/^>/{line=$0; gsub(/[^Nn]/, "", line); n+=length(line)} END{print n+0}' "$SAMTOOLS_CONSENSUS_FASTA")
     {
         echo "# Report: $REF_NAME"
         echo ""
         echo "- Experiment: $EXP_NAME"
         echo "- Reference: $REF_FILE"
+        if (( SCREENING_DEPTH > 0 )); then
+            echo "- Screening target input depth: ${SCREENING_DEPTH}x; mapping input counts: ${REF_NAME}.fastq_qc.json"
+        fi
         echo "- Mapping: $MAPPED"
         echo "- Mean depth: ${MEAN_DEPTH}x"
         echo "- Final consensus for SnapGene: ${REF_NAME}.consensus.fasta"
@@ -384,13 +458,14 @@ echo "==================================================================="
 echo " Running $JOB_COUNT sample(s), $PARALLEL_JOBS at a time"
 echo "==================================================================="
 
-export DATA_ROOT RESULTS_ROOT PRESET THREADS MIN_LEN MIN_QUAL VARIANT_CALLER BCFTOOLS_PLATFORM_OPT PILON_JAR PILON_MEM RUN_TIMESTAMP
+export SCRIPT_DIR DATA_ROOT SCREENING_DEPTH RESULTS_ROOT PRESET THREADS MIN_LEN MIN_QUAL VARIANT_CALLER BCFTOOLS_PLATFORM_MODE PILON_JAR PILON_MEM RUN_TIMESTAMP
 export -f process_one
 
 if [[ "$JOB_COUNT" -gt 0 ]]; then
     if ! xargs -0 -n2 -P "$PARALLEL_JOBS" bash -c 'process_one "$1" "$2"' _ < "$JOBLIST"; then
         echo "" >&2
         echo "WARNING: one or more samples failed - see [SKIP]/error messages above" >&2
+        exit 1
     fi
 fi
 

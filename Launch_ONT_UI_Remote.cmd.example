@@ -1,0 +1,23 @@
+@echo off
+setlocal
+
+rem Change SERVER_HOST once, then remove .example from this file name.
+set "SERVER_HOST=CHANGE_TO_LINUX_SERVER_IP"
+set "SERVER_USER=MCET03"
+set "REMOTE_PROJECT=/data/user/MCET03/04_ONT/NGS_ONT"
+set "REMOTE_ENV=/home/MCET03/conda_envs/NGS_ONT_env"
+set "UI_PORT=8502"
+
+if "%SERVER_HOST%"=="CHANGE_TO_LINUX_SERVER_IP" (
+    echo Edit SERVER_HOST in this file first.
+    pause
+    exit /b 1
+)
+
+start "ONT Server Connection - keep this window open" cmd /k ^
+ssh -L %UI_PORT%:127.0.0.1:%UI_PORT% %SERVER_USER%@%SERVER_HOST% ^
+"cd %REMOTE_PROJECT% && chmod +x launch_ui.sh run_ui.sh && ONT_CONDA_ENV=%REMOTE_ENV% ONT_UI_ADDRESS=127.0.0.1 ONT_UI_PORT=%UI_PORT% ./launch_ui.sh --background; tail -f /dev/null"
+
+timeout /t 5 /nobreak >nul
+start "" "http://localhost:%UI_PORT%"
+endlocal
