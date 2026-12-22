@@ -31,7 +31,7 @@ class TestSiteQC(unittest.TestCase):
             download_button=noop,columns=lambda n:[st,st],selectbox=lambda label,hits,**kw:hits[0],
             number_input=lambda label,**kw:kw['value'],image=noop,warning=noop)
         import contextlib
-        st.spinner=lambda label:contextlib.nullcontext()
+        st.spinner=st.expander=lambda label:contextlib.nullcontext()
         with patch('ont_ui.site_qc.read_qc',return_value=df):
             for details in ([],[{'Position':2}]):
                 render(st,Path(__file__),Path(__file__),details,noop)
@@ -124,3 +124,37 @@ class TestSplitAlignments(unittest.TestCase):
         for line in ["r\t1\tN\t1\tA\tI", "r\t1\tN\t1\tA\tI\t*\t2048"]:
             with self.assertRaises(ValueError):
                 site_table([line],"r","A",require_ids=True)
+
+class TestInlineViewer(unittest.TestCase):
+    def test_auto_open_compare_and_hide_again(self):
+        import contextlib, tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bam, fa = root/"s.sorted.bam", root/"s.fasta"
+            bam.touch()
+            fa.write_text(">s\nAC\n")
+            (root/"s.depth.txt").write_text("s\t1\t4\ns\t2\t5\n")
+            files = {}
+            def download(label, data, name, *args, **kwargs):
+                files[name] = data.decode()
+            def noop(*args, **kwargs):
+                pass
+            st = SimpleNamespace(session_state={}, markdown=noop, caption=noop,
+                spinner=lambda label: contextlib.nullcontext(),
+                expander=lambda label: contextlib.nullcontext(),
+                download_button=download, image=noop, warning=noop,
+                number_input=lambda label, **kw: kw['value'])
+            df=site_table([], "s", "AC")
+            with patch("ont_ui.site_qc.read_qc",return_value=df) as read:
+                for switch in [False, True, False]:
+                    def checkbox(label, **kw):
+                        self.assertFalse(kw["value"])
+                        return switch
+                    st.checkbox=checkbox
+                    render(st,bam,fa,[],noop)
+                    self.assertEqual(files["s.depth.svg"].count("<polyline"),1+int(switch))
+                    self.assertEqual("PipelineDepth" in files["s.site_qc.csv"],switch)
+                    self.assertEqual("Pipeline (incl." in files["s.site_qc.html"],switch)
+                self.assertEqual(read.call_count,1)
