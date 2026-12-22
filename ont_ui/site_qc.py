@@ -9,12 +9,18 @@ import pandas as pd
 BASES = "ACGT"
 
 
-def decode(ref, depth, bases, qualities):
-    """Parse samtools mpileup read-bases. Count deletions at deleted coordinates."""
+def decode(ref, depth, bases, qualities, names=None, flags=None):
+    """One observation per ONT read ID at this locus, even across split alignments."""
     counts, inserts = Counter(), Counter()
-    qsum = n = i = 0
     if depth == 0 and bases == "*":
         return counts, inserts, None
+    if len(qualities) != depth:
+        raise ValueError("Pileup depth mismatch")
+    if names is not None and (len(names) != depth or flags is None or len(flags) != depth
+                              or any(not q or q == "*" for q in names)):
+        raise ValueError("Cannot identify unique ONT reads from pileup QNAME / FLAG")
+    best = {}
+    n = i = 0
     while i < len(bases):
         b = bases[i]
         i += 1
@@ -23,47 +29,69 @@ def decode(ref, depth, bases, qualities):
             continue
         if b == "$":
             continue
-        if b in "+-":
+        if n >= depth:
+            raise ValueError("Missing pileup qualities")
+        if b in "*#":
+            base = "Del"
+        elif b in "<>":
+            base = "Skip"
+        else:
+            base = ref if b in ".,=" else b.upper()
+            if base not in "ACGTRYSWKMBDHVN":
+                raise ValueError("Unexpected pileup symbol")
+            if base not in BASES:
+                base = "N"
+        # Keep indel annotations attached to the winning observation.
+        insert = ""
+        while i < len(bases) and bases[i] in "+-":
+            sign = bases[i]
+            i += 1
             start = i
             while i < len(bases) and bases[i].isdigit():
                 i += 1
             size = int(bases[start:i])
             if size < 1 or i + size > len(bases):
                 raise ValueError("Malformed pileup indel")
-            if b == "+":
-                inserts[bases[i:i + size].upper()] += 1
+            if sign == "+":
+                insert += bases[i:i + size].upper()
             i += size
-            continue
-        if n >= len(qualities):
-            raise ValueError("Missing pileup qualities")
-        if b in "*#":
-            counts["Del"] += 1
-        elif b in "<>":
-            counts["Skip"] += 1
-        else:
-            base = ref if b in ".,=" else b.upper()
-            if base not in "ACGTRYSWKMBDHVN":
-                raise ValueError("Unexpected pileup symbol")
-            if base in BASES:
-                counts[base] += 1
-                qsum += ord(qualities[n]) - 33
-            else:
-                counts["N"] += 1
+        read = names[n] if names is not None else n
+        supp = bool(flags[n] & 0x800) if flags is not None else False
+        q = ord(qualities[n]) - 33
+        # Ignore skips when a real alignment is present. Ties keep BAM order.
+        rank = (base != "Skip", not supp, q)
+        if read not in best or rank > best[read][0]:
+            best[read] = (rank, base, insert)
         n += 1
-    if n != depth or len(qualities) != depth:
+    if n != depth:
         raise ValueError("Pileup depth mismatch")
+    qsum = 0
+    if depth > len(best):
+        counts["OverlapRemoved"] = depth - len(best)
+    for (_, primary, q), base, insert in best.values():
+        counts[base] += 1
+        if base in BASES:
+            qsum += q
+        if not primary and base in "ACGTN":
+            counts["SupplementaryDepth"] += 1
+        if insert:
+            inserts[insert] += 1
     total = sum(counts[b] for b in BASES)
     return counts, inserts, round(qsum / total, 2) if total else None
 
 
-def site_table(lines, contig, seq):
+def site_table(lines, contig, seq, require_ids=False):
     rows = {}
     for line in lines:
-        name, pos, _, dp, bases, quals = line.rstrip("\r\n").split("\t")
+        name, pos, _, dp, bases, quals, *extra = line.rstrip("\r\n").split("\t")
         p = int(pos)
         if name != contig or not 1 <= p <= len(seq) or p in rows:
             raise ValueError("BAM and staged reference coordinates differ")
-        rows[p] = decode(seq[p-1], int(dp), bases, quals)
+        if (extra or require_ids) and len(extra) != 2:
+            raise ValueError("samtools mpileup --output-extra QNAME,FLAG is required")
+        names = extra[0].split(",") if extra else None
+        flags = [int(v) for v in extra[1].split(",")] if extra and int(dp) else None
+        rows[p] = decode(seq[p-1], int(dp), bases, quals, names, flags)
     records = []
     for p, ref in enumerate(seq, 1):
         c, ins, mean = rows.get(p, (Counter(), Counter(), None))
@@ -71,6 +99,9 @@ def site_table(lines, contig, seq):
         depth = called + c["N"]
         alt = called - c[ref] if ref in BASES else None
         rec = dict(Pos=p, Ref=ref, Depth=depth, Called=called,
+                   PrimaryDepth=depth-c["SupplementaryDepth"],
+                   SupplementaryDepth=c["SupplementaryDepth"],
+                   OverlapRemoved=c["OverlapRemoved"],
                    **{b: c[b] for b in "ACGTN"}, Del=c["Del"], Ins=sum(ins.values()),
                    Skip=c["Skip"], MeanBQ=mean, NonRef=alt)
         for key in [*BASES, "NonRef"]:
@@ -87,10 +118,10 @@ def read_qc(bam: Path, fasta: Path):
         raise ValueError("Single reference FASTA required")
     # No -f: explicit bases; no faidx side effects on shared staged files.
     args = ["samtools", "mpileup", "-B", "-A", "-x", "-d", "0", "-Q", "0",
-            "-q", "0", "--ff", "0xF04", str(bam)]
+            "-q", "0", "--ff", "0x704", "--output-extra", "QNAME,FLAG", str(bam)]
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
             args, stdout=subprocess.PIPE, stderr=errors, text=True) as proc:
-        frame = site_table(proc.stdout, header[1:].split()[0], seq)
+        frame = site_table(proc.stdout, header[1:].split()[0], seq, require_ids=True)
         if proc.wait():
             errors.seek(0)
             raise RuntimeError(errors.read().decode(errors="replace")[-600:])
@@ -192,14 +223,14 @@ def preview_svg(df, position):
 
 
 def render(st, bam, fasta, details, display):
-    st.markdown("#### Site QC · 염기별 read 지지 수")
+    st.markdown("#### Site QC · Primary + Supplementary (v4)")
     st.caption("분석에 사용한 BAM 기준 · 원본 전체 FASTQ와 다를 수 있습니다. "
                "기존 variant 판정에는 영향을 주지 않습니다.")
     if not bam.is_file() or not fasta.is_file():
         st.info("Site QC에는 sorted BAM과 분석 당시의 reference FASTA가 필요합니다.")
         return
     depth_file = bam.with_name(bam.name.removesuffix(".sorted.bam") + ".depth.txt")
-    key = f"site:{bam}:{bam.stat().st_mtime_ns}:{fasta.stat().st_mtime_ns}"
+    key = f"site_unique_v4:{bam}:{bam.stat().st_mtime_ns}:{fasta.stat().st_mtime_ns}"
     if st.button("Interactive viewer 열기", key=key):
         try:
             with st.spinner("위치별 염기 수를 집계하고 있습니다."):
@@ -225,14 +256,14 @@ def render(st, bam, fasta, details, display):
                        bam.name.removesuffix(".sorted.bam") + ".site_qc.csv", "text/csv", key=key+"csv")
     st.caption("Depth = A+C+G+T+N · 비율과 MeanBQ는 A/C/G/T 기준 · MeanBQ는 염기 Phred 산술평균. "
                "Del은 해당 위치 결실, Ins는 해당 위치 직후 삽입입니다. N에는 모호한 염기가 포함됩니다. "
-               "주 정렬만 집계하며 duplicate 및 QC fail 제외, MAPQ/BQ 최소 0, BAQ 미적용. "
+               "위치별 동일 QNAME은 한 번만 집계합니다. 겹치면 Primary 우선, 같은 유형에서는 높은 BQ 우선. Secondary, duplicate 및 QC fail 제외, MAPQ/BQ 최소 0, BAQ 미적용. "
                "기존 depth 및 VCF와 필터가 달라 수치가 다를 수 있습니다.")
     name = bam.name.removesuffix(".sorted.bam")
     graph = depth_svg(df)
     doc = trace_document(df, name, graph)
     st.download_button("전체 Depth 그래프 저장 (SVG)", graph.encode(), name + ".depth.svg",
                        "image/svg+xml", key=key+"depth")
-    st.caption("전체 Depth · 파랑은 Site QC, 주황은 기존 depth.txt입니다. 두 값 모두 분석에 사용한 BAM 기준입니다.")
+    st.caption("전체 Depth · 파랑은 Site QC, 주황은 기존 depth.txt입니다. Pipeline은 중복 구간까지 포함할 수 있어 Site QC보다 높을 수 있습니다.")
     if "PipelineDepth" not in df:
         st.caption("기존 depth.txt를 사용할 수 없어 Site QC만 표시합니다.")
     st.download_button("Interactive viewer 저장 (HTML)", doc.encode("utf-8"),
@@ -249,7 +280,7 @@ def render(st, bam, fasta, details, display):
     center = int(st.number_input("피크 미리보기 위치", min_value=1, max_value=len(df),
                                  value=hits[0] if hits else 1, key=key+"center"))
     st.image(preview_svg(df, center), use_container_width=True)
-    display(df.iloc[center-1:center][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","MeanBQ"]])
+    display(df.iloc[center-1:center][["Pos","Ref","Depth","PrimaryDepth","SupplementaryDepth","OverlapRemoved","A","C","G","T","N","Del","Ins","MeanBQ"]])
     if hits:
         st.markdown("**보고된 변이 위치**")
         display(df[df.Reported][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","NonRef%","MeanBQ"]])
@@ -259,9 +290,8 @@ def trace_document(df, name, graph=None):
     """Offline viewer. Each curve is an illustration of discrete support, not raw signal."""
     import html
     cols = ["Ref","A","C","G","T","N","Del","Ins","MeanBQ","Insertions","Reported"]
-    if "PipelineDepth" in df:
-        cols.append("PipelineDepth")
-    data = df[cols].to_json(orient="values").replace("<", r"\u003c")
+    cols += ["PipelineDepth", "PrimaryDepth", "SupplementaryDepth", "OverlapRemoved"]
+    data = df.reindex(columns=cols).to_json(orient="values").replace("<", r"\u003c")
     import json
     return (_TRACE.replace("__ROWS__", data)
             .replace("__RUNS__", json.dumps(depth_runs(df.Depth.tolist())))
@@ -313,7 +343,7 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 <button id="out" title="축소">−</button><button id="plus" title="확대">＋</button></section></nav>
 <div class="depthHead"><strong>Full-length depth</strong><output id="depthReadout"></output><select id="gaps" aria-label="낮은 depth 구간으로 이동"></select></div>
 <div id="overview">__GRAPH__<span id="depthCursor"></span></div>
-<div class="depthHead"><small>1 bp ~ 전체 길이 · 클릭하면 아래 피크로 이동 · Site QC 하단 띠</small><b style="color:#be264b">0×</b><b style="color:#996300">1×</b><small>두 선이 겹치면 값이 같습니다. 1× 피크는 단일 판독입니다.</small></div>
+<div class="depthHead"><small>1 bp ~ 전체 길이 · 클릭하면 아래 피크로 이동 · Site QC 하단 띠</small><b style="color:#be264b">0×</b><b style="color:#996300">1×</b><small>Site QC는 위치별 read ID 중복을 제거합니다. 1× 피크는 단일 판독입니다.</small></div>
 <canvas tabindex="0" id="plot" aria-label="염기별 지지율과 depth. 좌우 방향키로 한 칸 이동"></canvas>
 <div id="scroll"><input type="range" min="1" id="slider" aria-label="전체 서열 탐색"></div>
 <article><div id="summary"></div><div id="counts"></div><div id="ins"></div></article>
@@ -390,8 +420,8 @@ gaps.disabled=!intervals.length;
 gaps.onchange=()=>{if(gaps.value!==''){pick(Number(gaps.value));gaps.value=''}};
 function showDepth(i){
  const r=rows[i];
- readout.textContent=(i+1).toLocaleString()+' bp   ·   Site QC '+depth(r)+'×'+
-   (r.length>11?'   ·   Pipeline '+r[11]+'×':'   ·   Pipeline 자료 없음');
+ readout.textContent=(i+1).toLocaleString()+' bp   ·   Site QC '+depth(r)+'× (주 '+r[12]+' + 보조 '+r[13]+')'+
+   (r[11]!=null?'   ·   Pipeline '+r[11]+'×':'   ·   Pipeline 자료 없음');
  el('depthCursor').style.left=(7+90*i/Math.max(1,n-1))+'%';
 }
 function overviewIndex(e){
@@ -409,7 +439,7 @@ function pick(i){
 }
 function info(i){
  const r=rows[i],t=total(r);
- el('summary').textContent='위치 '+(i+1)+'   ·   REF '+r[0]+'   ·   Major '+major(r)+'   ·   Depth '+depth(r)+'×   ·   Mean BQ '+(r[8]??'–')+(r[10]?'   ◆ 보고된 변이':'');
+ el('summary').textContent='위치 '+(i+1)+'   ·   REF '+r[0]+'   ·   Major '+major(r)+'   ·   Depth '+depth(r)+'× (Primary '+r[12]+' + Supplementary '+r[13]+')   ·   겹침 제외 '+r[14]+'   ·   Mean BQ '+(r[8]??'–')+(r[10]?'   ◆ 보고된 변이':'');
  el('counts').replaceChildren();
  [...bases,'N','Del','Ins'].forEach((b,j)=>{
    const span=document.createElement('span'),label=document.createElement('b');
