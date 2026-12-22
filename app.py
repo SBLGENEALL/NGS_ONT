@@ -978,7 +978,7 @@ def _render_batch_results(result: dict[str, object], job) -> None:
         if details:
             _display_table(pd.DataFrame(details))
 
-        st.markdown("[Chromatogram Viewer 열기 ↑](#chromatogram-viewer)")
+        st.markdown("[Interactive viewer 열기 ↑](#chromatogram-viewer)")
 
         download_columns = st.columns(4)
         with download_columns[0]:
@@ -1091,7 +1091,7 @@ def _chromatogram_panel():
     if not bams:
         st.warning("이 실행 폴더에서 완료된 sorted BAM을 찾지 못했습니다.")
         return
-    bam = st.selectbox("Chromatogram sample", bams, format_func=lambda p: p.parent.name,
+    bam = st.selectbox("Viewer sample", bams, format_func=lambda p: p.parent.name,
                        key="trace_sample_" + run)
     name = bam.name.removesuffix(".sorted.bam")
     refs = [p for p in (job_path / "staged" / "references").glob("*/*.fasta")
@@ -1112,15 +1112,15 @@ def _chromatogram_panel():
 
 def _batch_ont_tab(settings: dict[str, object]) -> None:
     st.title("Batch analysis")
-    st.subheader("Chromatogram Viewer", anchor="chromatogram-viewer")
-    st.caption("Site QC v2 · ONT 염기별 지지율 · 현재 분석 또는 저장된 결과")
+    st.subheader("Interactive viewer", anchor="chromatogram-viewer")
+    st.caption("Site QC v3 · 서열 검색 · ONT 염기별 지지율 · 현재 분석 또는 저장된 결과")
     if st.toggle("피크 그래프 보기", key="trace_open_v2"):
         try:
             _chromatogram_panel()
         except ImportError as exc:
             st.error(f"ont_ui/site_qc.py를 같은 배포본으로 업데이트하세요. {exc}")
         except Exception as exc:
-            st.error(f"Chromatogram Viewer 오류 · {type(exc).__name__} · {exc}")
+            st.error(f"Interactive viewer 오류 · {type(exc).__name__} · {exc}")
     st.divider()
     st.caption("폴더를 선택한 뒤 각 Reference에 분석할 ONT sample을 직접 지정하세요.")
 
