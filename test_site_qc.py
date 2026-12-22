@@ -49,9 +49,9 @@ class TestSiteQC(unittest.TestCase):
             fa=root/'r.fasta'
             fa.write_text('>r\nACGTA\n')
             with pysam.AlignmentFile(str(bam),'wb',header={'SQ':[{'SN':'r','LN':5}]}) as out:
-                for i,(seq,cigar,flag) in enumerate([('ACGT','4M',0),('ATGT','4M',16),('ACAGT','2M1I2M',0),('ACT','2M1D1M',0),('ANGT','4M',0),('TTTT','4M',2048)]):
+                for i,(seq,cigar,flag) in enumerate([('ACGT','4M',0),('ATGT','4M',16),('ACAGT','2M1I2M',0),('ACT','2M1D1M',0),('ANGT','4M',0),('TTTT','4M',2048),('CCCC','4M',2048),('AAAA','4M',256),('AAAA','4M',512),('AAAA','4M',1024)]):
                     r=pysam.AlignedSegment()
-                    r.query_name=str(i)
+                    r.query_name=str(0 if i==6 else i)
                     r.query_sequence=seq
                     r.flag=flag
                     r.reference_id=0
@@ -66,10 +66,13 @@ class TestSiteQC(unittest.TestCase):
             from ont_ui.site_qc import read_qc
             with patch.dict(os.environ, PATH=tmp+os.pathsep+os.environ['PATH']):
                 df=read_qc(bam,fa)
-            self.assertEqual(df.Depth.tolist(),[5,5,4,5,0])
-            self.assertEqual(df.loc[1,['C','T','N','Ins','NonRef%']].tolist(),[3,1,1,1,25])
+            self.assertEqual(df.Depth.tolist(),[6,6,5,6,0])
+            self.assertEqual(df.loc[1,['C','T','N','Ins','NonRef%']].tolist(),[3,2,1,1,40])
             self.assertEqual(df.loc[2,'Del'],1)
             self.assertEqual(df.loc[1,'MeanBQ'],30)
+            self.assertEqual(df.SupplementaryDepth.tolist(),[1,1,1,1,0])
+            self.assertEqual(df.OverlapRemoved.tolist(),[1,1,1,1,0])
+            self.assertEqual(df.PrimaryDepth.tolist(),[5,5,4,5,0])
 
 class TestDepthOverview(unittest.TestCase):
     def test_boundaries(self):
@@ -98,3 +101,26 @@ class TestDepthOverview(unittest.TestCase):
             for name, length in [('other',2),('r',1),('r',3)]:
                 with self.assertRaises(ValueError):
                     pipeline_depth(path,name,length)
+
+class TestSplitAlignments(unittest.TestCase):
+    def test_same_id_across_origin_and_overlaps(self):
+        lines = [
+            "r\t1\tN\t2\tAa\tII\tx,y\t2048,2064",
+            "r\t2\tN\t3\tT+1ACG\tI!I\tx,x,y\t2048,0,0",
+            "r\t3\tN\t2\tA+1TG+1C\t!I\tx,x\t2048,2064",
+            "r\t4\tN\t2\t*A\t!I\tx,x\t0,2048",
+            "r\t5\tN\t1\tG\tI\tx\t0",
+        ]
+        df=site_table(lines,"r","ACGTGA",require_ids=True)
+        self.assertEqual(df.Depth.tolist(),[2,2,1,0,1,0])
+        self.assertEqual(df.PrimaryDepth.tolist(),[0,2,0,0,1,0])
+        self.assertEqual(df.SupplementaryDepth.tolist(),[2,0,1,0,0,0])
+        self.assertEqual(df.OverlapRemoved.tolist(),[0,1,1,1,0,0])
+        self.assertEqual(df.loc[1,"Ins"],0)
+        self.assertEqual(df.loc[1,"C"],1)
+        self.assertEqual(df.loc[2,"Insertions"],"C(1)")
+        self.assertEqual(df.loc[3,"Del"],1)
+    def test_missing_names(self):
+        for line in ["r\t1\tN\t1\tA\tI", "r\t1\tN\t1\tA\tI\t*\t2048"]:
+            with self.assertRaises(ValueError):
+                site_table([line],"r","A",require_ids=True)
