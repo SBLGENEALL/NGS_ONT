@@ -189,39 +189,6 @@ def depth_svg(df):
     return "".join(out)
 
 
-def preview_svg(df, position):
-    """Native static preview even when embedded JavaScript is restricted."""
-    from html import escape
-    colors = ["#00864b", "#205dcf", "#141923", "#d62c3d"]
-    start = max(0, min(position-11, len(df)-21))
-    rows = list(df.iloc[start:start+21].itertuples(index=False))
-    out = ['<svg xmlns="http://www.w3.org/2000/svg" width="940" height="262" viewBox="0 0 940 262">',
-           '<rect width="940" height="262" fill="white"/>']
-    def label(x,y,s,color="#465872",size=13):
-        out.append(f'<text x="{x}" y="{y}" text-anchor="middle" font-family="monospace" font-size="{size}" fill="{color}">{escape(str(s))}</text>')
-    for y,s in [(18,"Pos"),(40,"REF"),(61,"Major"),(84,"100%"),(144,"50%"),(204,"0%"),(228,"Depth"),(250,"Del/Ins")]:
-        label(39,y,s)
-    for y in (80,140,200):
-        out.append(f'<path d="M80 {y}H930" stroke="#dbe2ec"/>')
-    for j,r in enumerate(rows):
-        x = 100+40*j
-        if position == r.Pos:
-            out.append(f'<rect x="{x-19}" width="38" height="260" fill="#ffdc75" opacity=".42"/>')
-        counts = [r.A,r.C,r.G,r.T]
-        major = BASES[counts.index(max(counts))] if counts.count(max(counts))==1 else "-"
-        label(x,18,r.Pos,size=10)
-        label(x,40,r.Ref)
-        label(x,61,major,"#b43320" if major != r.Ref else "#203049")
-        label(x,228,r.Depth,size=11)
-        label(x,250,f"{r.Del}/{r.Ins}",size=10)
-        for k,v in enumerate(counts):
-            if v:
-                y = 200 - 120*v/sum(counts)
-                w = 20-2*k
-                out.append(f'<path d="M{x-w} 200 C{x-5} 200 {x-w/2} {y} {x} {y} S{x+5} 200 {x+w} 200" fill="none" stroke="{colors[k]}" stroke-width="2"/>')
-    return "".join(out) + "</svg>"
-
-
 def render(st, bam, fasta, details, display, cache_key="_site_qc"):
     st.markdown("#### Interactive viewer")
     if not bam.is_file() or not fasta.is_file():
@@ -258,25 +225,21 @@ def render(st, bam, fasta, details, display, cache_key="_site_qc"):
     view = df.drop(columns=["PipelineDepth"]) if not compare and "PipelineDepth" in df else df
     graph = depth_svg(view)
     doc = trace_document(view, name, graph)
-    st.caption("위치별 read ID를 한 번씩 집계합니다. 그래프 클릭으로 위치 이동 · Ctrl+F로 서열 검색")
+    st.caption("위치별 read ID를 한 번씩 집계합니다. 클릭으로 위치 이동 · 피크 드래그로 구간 선택 · Ctrl+F로 서열 검색")
     if compare and "PipelineDepth" in df:
         st.caption("파랑은 Site QC, 주황은 기존 Pipeline depth입니다. Pipeline은 겹치는 정렬을 중복 집계할 수 있습니다.")
     try:
         from streamlit.components.v1 import html as embed_html
-        embed_html(doc, height=980, scrolling=True)
+        embed_html(doc, height=1130, scrolling=True)
     except Exception as exc:
         st.warning(f"인터랙티브 그래프를 표시하지 못했습니다. {exc}")
         st.image(graph, use_container_width=True)
-    with st.expander("정적 피크 미리보기 및 집계 기준"):
+    with st.expander("집계 기준"):
         st.caption("Depth = A+C+G+T+N · 비율과 MeanBQ는 A/C/G/T 기준입니다. "
                    "Del은 해당 위치 결실, Ins는 직후 삽입입니다. N은 모호한 염기를 포함합니다. "
                    "Primary와 Supplementary가 겹치면 Primary를 우선합니다. "
                    "같은 유형에서는 높은 BQ 우선, Secondary·duplicate·QC fail 제외, MAPQ/BQ 최소 0, BAQ 미적용. "
                    "분석에 사용한 BAM 기준으로, 전체 FASTQ 및 VCF와 수치가 다를 수 있습니다.")
-        center = int(st.number_input("피크 미리보기 위치", min_value=1, max_value=len(df),
-                                     value=hits[0] if hits else 1, key=key+"center"))
-        st.image(preview_svg(df, center), use_container_width=True)
-        display(df.iloc[center-1:center][["Pos","Ref","Depth","PrimaryDepth","SupplementaryDepth","OverlapRemoved","A","C","G","T","N","Del","Ins","MeanBQ"]])
     st.download_button("Interactive viewer 저장 (HTML)", doc.encode("utf-8"),
                        name + ".site_qc.html", "text/html", key=key+"html", on_click="ignore")
     st.download_button("전체 Depth 그래프 저장 (SVG)", graph.encode(), name + ".depth.svg",
@@ -326,6 +289,14 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 #depthReadout{font-weight:600;color:#224373;font-variant-numeric:tabular-nums}
 .depthHead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 14px;border-top:1px solid #e0e6ee}
 #gaps{max-width:100%;margin-left:auto}
+#copyPanel{padding:10px 14px;background:#eef5fc;border-top:1px solid #d7e3ef}
+#copyPanel div,#region{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+#copyPanel div{margin-top:6px}
+#dna{min-width:140px;flex:1;user-select:text;font:15px monospace;letter-spacing:1px}
+#copyDNA{background:#2157be;border-color:#2157be;color:white;font-weight:600}
+#notice{color:#174997;font-weight:600}
+#bp{font-variant-numeric:tabular-nums}
+#plot{user-select:none}
 </style>
 <main><header><strong>Interactive viewer</strong><small>__NAME__</small><b id="size"></b></header>
 <div id="find" role="search">
@@ -346,6 +317,20 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 <canvas tabindex="0" id="plot" aria-label="염기별 지지율과 depth. 좌우 방향키로 한 칸 이동"></canvas>
 <div id="scroll"><input type="range" min="1" id="slider" aria-label="전체 서열 탐색"></div>
 <article><div id="summary"></div><div id="counts"></div><div id="ins"></div></article>
+<div id="copyPanel">
+<form id="region">
+<strong>Copy sequence</strong>
+<select id="copySource" aria-label="복사할 서열"><option value="ref">Reference</option><option value="major">Major</option></select>
+<label>시작 <input id="first" type="number" required min="1"></label>
+<label>끝 <input id="lastBase" type="number" required min="1"></label>
+<button>범위 적용</button>
+<select id="flank" aria-label="주변 서열 길이"><option value="10">±10 bp</option><option value="20" selected>±20 bp</option><option value="50">±50 bp</option><option value="100">±100 bp</option></select>
+<button id="resetRegion" type="button">선택 위치 주변</button>
+</form>
+<div><input id="dna" aria-label="복사용 서열" readonly spellcheck="false"><b id="bp"></b><button id="copyDNA">서열 복사</button></div>
+<div><small id="sourceHint"></small><output id="notice" aria-live="polite"></output></div>
+<small>피크를 드래그하면 해당 구간만 선택됩니다. 서열 칸 클릭 후 Ctrl+C로도 복사할 수 있습니다.</small>
+</div>
 <footer>서열 검색은 문자 그대로 일치합니다(N 포함). Major는 삽입을 제외한 위치별 최다 염기입니다. · 피크 클릭으로 위치 선택 · ← → 한 염기 이동 · 피크는 ONT 염기별 지지율을 그린 모식도입니다. 실제 Sanger 신호가 아닙니다. · Major = 최다 관측 염기 · ◆ 보고된 변이</footer></main>
 <script>
 const rows=__ROWS__, n=rows.length, el=id=>document.getElementById(id);
@@ -364,6 +349,65 @@ el('size').textContent=n.toLocaleString()+' bp';slider.max=pos.max=n;
 let p=hits[0]??0, spacing=24,start,end,step,origin;
 const target=el('target'), query=el('query'), message=el('matchInfo');
 const sequences={ref:rows.map(r=>r[0]).join(''),major:rows.map(major).join('')};
+const source=el('copySource'), dna=el('dna'), notice=el('notice');
+const first=el('first'),lastBase=el('lastBase'), flank=el('flank');
+first.max=lastBase.max=n;
+let regionStart=0,regionEnd=0,drag=null,revision=0;
+function refreshCopy(){
+ revision++;el("copyDNA").disabled=false;
+ const seq=sequences[source.value];
+ const raw=regionStart<=regionEnd?seq.slice(regionStart,regionEnd+1):
+   seq.slice(regionStart)+seq.slice(0,regionEnd+1);
+ dna.value=raw.replace(/–/g,'N');
+ dna.scrollLeft=0;
+ first.value=regionStart+1;lastBase.value=regionEnd+1;
+ el('bp').textContent=(regionStart>regionEnd?'↻ ':'')+raw.length.toLocaleString()+' bp';
+ el('sourceHint').textContent=source.value==='ref'?
+   'SnapGene 원본 검색용 · Reference 정방향':
+   'Major · 판독 없음 또는 동률은 N, 삽입 미포함. 최종 consensus와 다를 수 있습니다.';
+ notice.textContent='';
+}
+function setRange(a,b){
+ regionStart=a;regionEnd=b;refreshCopy();
+}
+function around(){
+ const radius=Number(flank.value);
+ setRange(Math.max(0,p-radius),Math.min(n-1,p+radius));
+}
+source.onchange=refreshCopy;
+flank.onchange=el('resetRegion').onclick=()=>{around();draw()};
+el('region').onsubmit=e=>{
+ e.preventDefault();
+ const a=Number(first.value)-1,b=Number(lastBase.value)-1;
+ if(a>b&&!el('wrap').checked){
+   notice.textContent='시작이 끝보다 크면 원형 검색을 켜세요.';return;
+ }
+ pick(a,[a,b]);
+};
+for(const field of [first,lastBase])field.oninput=()=>{
+ notice.textContent='범위 적용을 누르세요.';el('copyDNA').disabled=true;
+};
+function selectDNA(){
+ dna.focus({preventScroll:true});dna.select();dna.setSelectionRange(0,dna.value.length);
+}
+dna.onclick=selectDNA;
+async function copyDNA(){
+ if(el('copyDNA').disabled)return;
+ const version=revision, value=dna.value;
+ selectDNA();
+ try{
+   if(!navigator.clipboard?.writeText)throw Error();
+   await navigator.clipboard.writeText(value);
+ }catch{
+   if(version!==revision)return;
+   selectDNA();
+   let ok=false;
+   try{ok=document.execCommand('copy')}catch{}
+   if(!ok){notice.textContent='선택된 서열을 Ctrl+C 또는 ⌘C로 복사하세요.';return}
+ }
+ if(version===revision)notice.textContent=value.length.toLocaleString()+' bp 복사 완료';
+}
+el('copyDNA').onclick=copyDNA;
 let found=[], active=-1, span=0;
 function scan(seq,q,both,circular){
  const matches=[];
@@ -383,7 +427,7 @@ function visit(k){
  active=(k+found.length)%found.length;
  const {i,strand}=found[active], last=i+span;
  message.textContent=(active+1)+' / '+found.length+'   ·   '+(i+1)+(last>n?' ↻ ':'–')+((last-1)%n+1)+' bp   ·   '+strand;
- pick(i);
+ pick(i,[i,(last-1)%n]);
 }
 function search(){
  const q=query.value.toUpperCase().replace(/\s+/g,'');
@@ -416,7 +460,11 @@ const intervals=__RUNS__;
 gaps.add(new Option('0× / 1× 구간 이동 ('+intervals.length+')',''));
 intervals.forEach(([a,b,v])=>gaps.add(new Option(a+'–'+b+' bp · '+v+'×',a-1)));
 gaps.disabled=!intervals.length;
-gaps.onchange=()=>{if(gaps.value!==''){pick(Number(gaps.value));gaps.value=''}};
+gaps.onchange=()=>{
+ if(gaps.value==='')return;
+ const [a,b]=intervals.find(r=>r[0]===Number(gaps.value)+1);
+ pick(a-1,[a-1,b-1]);gaps.value='';
+};
 function showDepth(i){
  const r=rows[i];
  readout.textContent=(i+1).toLocaleString()+' bp   ·   Site QC '+depth(r)+'× (주 '+r[12]+' + 보조 '+r[13]+')'+
@@ -430,8 +478,9 @@ function overviewIndex(e){
 overview.onpointermove=e=>showDepth(overviewIndex(e));
 overview.onpointerleave=()=>showDepth(p);
 overview.onclick=e=>{pick(overviewIndex(e));cv.focus({preventScroll:true})};
-function pick(i){
+function pick(i,range=null){
  p=Math.min(n-1,Math.max(0,Math.round(i)));
+ if(range)setRange(...range);else around();
  showDepth(p);
  pos.value=slider.value=p+1;variants.value=rows[p][10]?String(p):'';
  draw();
@@ -467,6 +516,8 @@ function draw(){
  for(const y of [87,147,207,266])box(L,y,w-L-8,1,'#dbe3ed');
  for(let i=start;i<end;i++){
    const r=rows[i],a=x(i),m=major(r);
+   const selected=regionStart<=regionEnd?i>=regionStart&&i<=regionEnd:i>=regionStart||i<=regionEnd;
+   if(selected)box(a-step/2,20,step,2,'#2157be');
    const matched=active>=0 && (i-found[active].i+n)%n<span;
    if(matched){
      box(a-step/2,21,step,43,'#d3f4ee');
@@ -503,9 +554,32 @@ el('plus').onclick=()=>{spacing=Math.min(60,spacing+6);draw()};
 el('out').onclick=()=>{spacing=Math.max(15,spacing-6);draw()};
 for(const [id,dir] of [['left',-1],['right',1]])el(id).onclick=()=>pick(p+dir*Math.max(1,Math.floor((end-start)/2)));
 const index=e=>start+Math.round((e.clientX-cv.getBoundingClientRect().left-origin)/step);
-cv.onpointermove=e=>{const i=index(e);info(i>=start&&i<end?i:p)};
+cv.onpointerdown=e=>{
+ const i=index(e);
+ if(e.button!==0||i<start||i>=end)return;
+ cv.focus({preventScroll:true});cv.setPointerCapture(e.pointerId);
+ drag={id:e.pointerId,i};
+};
+cv.onpointermove=e=>{
+ const i=index(e);
+ if(drag&&drag.id===e.pointerId){
+   const j=Math.max(start,Math.min(end-1,i));
+   setRange(Math.min(drag.i,j),Math.max(drag.i,j));draw();
+ }
+ info(i>=start&&i<end?i:p);
+};
+cv.onpointerup=e=>{
+ if(!drag||e.pointerId!==drag.id)return;
+ const i=drag.i,j=Math.max(start,Math.min(end-1,index(e)));
+ drag=null;
+ if(j===i)pick(i);
+ else pick(Math.min(i,j),[Math.min(i,j),Math.max(i,j)]);
+};
+cv.onpointercancel=()=>{drag=null;around();draw()};
 cv.onpointerleave=()=>info(p);
-cv.onclick=e=>{const i=index(e);if(i>=start&&i<end)pick(i)};
-cv.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();pick(p+(e.key==='ArrowLeft'?-1:1))}};
+
+cv.onkeydown=e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c'){e.preventDefault();copyDNA();return}
+ if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();pick(p+(e.key==='ArrowLeft'?-1:1))}};
 new ResizeObserver(draw).observe(cv);pick(p);
 </script></html>"""
