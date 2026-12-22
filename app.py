@@ -24,6 +24,7 @@ else:
 
 from ont_ui.audit import append_usage_event
 from ont_ui.batch import (
+    REFERENCE_SUFFIXES,
     BatchExecutionError,
     BatchPreparationError,
     BatchSettings,
@@ -229,12 +230,19 @@ def _server_folder_browser(
                     use_container_width=True,
                 )
 
+        preview_names = []
         try:
             child_folders = sorted(
                 (item for item in current.iterdir() if item.is_dir()),
                 key=lambda item: natural_key(item.name),
             )
-            matching_files = sum(
+            if state_key == "reference_browser":
+                preview_names = sorted(
+                    (item.name for item in current.iterdir() if item.is_file()
+                     and not item.name.startswith("._") and item.name.lower().endswith(file_suffixes)),
+                    key=natural_key,
+                )
+            matching_files = len(preview_names) if state_key == "reference_browser" else sum(
                 1
                 for item in current.iterdir()
                 if item.is_file() and item.name.lower().endswith(file_suffixes)
@@ -269,6 +277,10 @@ def _server_folder_browser(
             f"현재 폴더 바로 아래에서 지원 파일 {matching_files}개를 확인했습니다. "
             "선택하면 하위 폴더까지 함께 검색합니다."
         )
+        if preview_names:
+            st.text("\n".join(preview_names[:10]))
+            if len(preview_names) > 10:
+                st.caption(f"외 {len(preview_names)-10}개 · 선택 후 Reference 확인에서 전체 목록 표시")
         choose, clear = st.columns([3, 1])
         with choose:
             if st.button(
@@ -1141,7 +1153,7 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
 
     reference_panel = st.container(border=True)
     reference_panel.markdown("### 2 · Reference 입력")
-    reference_panel.caption("분석 기준이 되는 FASTA 파일이 들어 있는 폴더를 선택하세요.")
+    reference_panel.caption("Reference 폴더 선택 후 ‘이 폴더 사용’을 누르세요. 지원 형식 · " + ", ".join(REFERENCE_SUFFIXES))
     reference_is_selected = bool(st.session_state.get("reference_browser_selected"))
     with reference_panel.expander(
         "Reference 폴더 탐색",
@@ -1150,15 +1162,20 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
         reference_folder = _server_folder_browser(
             "서버 폴더",
             "reference_browser",
-            (".fasta", ".fa", ".fna", ".txt"),
+            REFERENCE_SUFFIXES,
         )
+    if reference_folder is not None:
+        if reference_panel.button("Reference 폴더 다시 읽기", key="refresh_references"):
+            st.session_state.pop("loaded_reference_folder", None)
     reference_reload = (
+        REFERENCE_SUFFIXES,
         str(reference_folder) if reference_folder else None,
         st.session_state.get("reference_browser_reload", 0),
     )
     if st.session_state.get("loaded_reference_folder") != reference_reload:
         st.session_state["loaded_reference_folder"] = reference_reload
         st.session_state.pop("loaded_server_references", None)
+        st.session_state.pop("reference_load_error", None)
         _clear_batch_assignments()
         if reference_folder is not None:
             try:
@@ -1166,8 +1183,10 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
                     "loaded_server_references",
                     list(server_reference_uploads(str(reference_folder))),
                 )
-            except BatchPreparationError as exc:
-                reference_panel.error(str(exc))
+            except (BatchPreparationError, OSError) as exc:
+                st.session_state["reference_load_error"] = str(exc)
+    if st.session_state.get("reference_load_error"):
+        reference_panel.error(st.session_state["reference_load_error"])
 
     reference_uploads: list[object] = _restore_server_uploads(
         "loaded_server_references"
@@ -1193,7 +1212,10 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
             validation_errors.append(str(exc))
 
     if reference_uploads:
-        reference_panel.success(f"Reference {len(reference_uploads)}개 선택 완료")
+        if validation_errors:
+            reference_panel.warning(f"Reference {len(reference_uploads)}개 발견 · 아래 오류를 확인하세요.")
+        else:
+            reference_panel.success(f"Reference {len(reference_uploads)}개 선택 완료")
         with reference_panel.expander(
             f"Reference 확인 · {len(reference_uploads)}개", expanded=False
         ):
