@@ -125,28 +125,137 @@ def render(st, bam, fasta, details, display):
                "Del은 해당 위치 결실, Ins는 해당 위치 직후 삽입입니다. N에는 모호한 염기가 포함됩니다. "
                "주 정렬만 집계하며 duplicate 및 QC fail 제외, MAPQ/BQ 최소 0, BAQ 미적용. "
                "기존 depth 및 VCF와 필터가 달라 수치가 다를 수 있습니다.")
+    name = bam.name.removesuffix(".sorted.bam")
+    doc = trace_document(df, name)
+    st.download_button("인터랙티브 피크 뷰어 저장 (HTML)", doc.encode("utf-8"),
+                       name + ".site_qc.html", "text/html", key=key+"html")
+    if getattr(st, "__name__", "") == "streamlit":
+        from streamlit.components.v1 import html as embed_html
+        embed_html(doc, height=575, scrolling=True)
     if hits:
         st.markdown("**보고된 변이 위치**")
         display(df[df.Reported][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","NonRef%","MeanBQ"]])
-    left, right = st.columns(2)
-    chosen = left.selectbox("변이 위치로 이동", hits + ["직접 입력"], key=key+"jump")
-    p = int(right.number_input("Reference 위치 (1부터 시작)", min_value=1, max_value=len(df),
-                               value=chosen if isinstance(chosen, int) else 1,
-                               key=key+"pos"+str(chosen)))
-    row = df.iloc[p-1]
-    st.markdown(f"**{p:,} · REF {row.Ref} · Depth {row.Depth:,}× · Del {row.Del} · Ins {row.Ins}**")
-    if not row.Called:
-        st.warning("이 위치에는 A/C/G/T 판독이 없습니다. 비율은 계산하지 않습니다.")
-    display(pd.DataFrame([{"Base": b, "Reads": row[b], "Support (%)": row[b+"%"]} for b in BASES]))
-    if row.Ins:
-        st.text("삽입 서열(건수)  " + row.Insertions)
-    window = df.iloc[max(0,p-21):p+20]
-    st.caption("선택 위치 주변 ±20 bp · 위 그래프는 depth, 아래는 염기별 read 수입니다.")
-    try:
-        chart = window.set_index("Pos")
-        st.line_chart(chart[["Depth"]], height=155, color="#475569")
-        st.bar_chart(chart[["A","C","G","T","N","Del"]], height=230,
-                     color=["#159665","#3974D9","#484451","#DA4545","#B7BEC9","#DE922A"], stack=True)
-    except (ImportError, ModuleNotFoundError):
-        st.caption("그래프 모듈을 사용할 수 없어 표로 표시합니다.")
-    display(window[["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","NonRef%","MeanBQ","Insertions"]])
+
+
+def trace_document(df, name):
+    """Offline viewer. Each curve is an illustration of discrete support, not raw signal."""
+    import html
+    cols = ["Ref","A","C","G","T","N","Del","Ins","MeanBQ","Insertions","Reported"]
+    data = df[cols].to_json(orient="values").replace("<", r"\u003c")
+    return _TRACE.replace("__ROWS__", data).replace("__NAME__", html.escape(name))
+
+
+_TRACE = r"""<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ONT Site QC · __NAME__</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#203049;background:#fff;font:13px system-ui,sans-serif}
+main{max-width:1520px;margin:auto;border:1px solid #d6dee9;border-radius:12px;overflow:hidden}
+header,nav,footer,#summary,#counts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,nav,footer{padding:10px 14px}header{background:#f2f6fb}strong{font-size:15px}
+small{color:#52667e;font-size:12px}header small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+button,input,select{background:white;border:1px solid #cdd8e5;color:#203049;font:inherit;border-radius:6px;padding:5px 8px}
+button,select{cursor:pointer}button:hover{background:#eef3ff}button:disabled{opacity:.4;cursor:default}
+input[type=number]{width:90px}input[type=range]{width:100%;margin:0;padding:0;accent-color:#315ace;cursor:pointer}
+form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-left:auto}
+#plot{display:block;width:100%;height:272px;cursor:crosshair;touch-action:pan-y}
+#scroll{padding:0 16px 8px 80px}article{border-top:1px solid #e2e8ef;padding:10px 14px;background:#fafbfd}
+#counts{margin-top:8px;font-variant-numeric:tabular-nums}#counts span{padding:4px 9px;border:1px solid #dfe5ee;border-radius:5px;background:white}
+#ins{max-height:44px;overflow:auto;word-break:break-all}footer{font-size:12px;color:#50647c}
+</style>
+<main><header><strong>ONT · Site QC</strong><small>__NAME__</small><b id="size"></b></header>
+<nav><form id="jump"><label for="pos">위치</label><input id="pos" type="number" min="1" required><button>이동</button></form>
+<section><button id="prev" title="이전 변이">‹</button><select id="variants" aria-label="보고된 변이"></select><button id="next" title="다음 변이">›</button></section>
+<section><button id="left" title="왼쪽으로 이동">←</button><button id="right" title="오른쪽으로 이동">→</button>
+<button id="out" title="축소">−</button><button id="plus" title="확대">＋</button></section></nav>
+<canvas tabindex="0" id="plot" aria-label="염기별 지지율과 depth. 좌우 방향키로 한 칸 이동"></canvas>
+<div id="scroll"><input type="range" min="1" id="slider" aria-label="전체 서열 탐색"></div>
+<article><div id="summary"></div><div id="counts"></div><div id="ins"></div></article>
+<footer>피크 클릭으로 위치 선택 · ← → 한 염기 이동 · 피크는 ONT 염기별 지지율을 그린 모식도입니다. 실제 Sanger 신호가 아닙니다. · Major = 최다 관측 염기 · ◆ 보고된 변이</footer></main>
+<script>
+const rows=__ROWS__, n=rows.length, el=id=>document.getElementById(id);
+const bases='ACGT', colors=['#009446','#215cdd','#171d27','#dc303b'];
+const cv=el('plot'),ctx=cv.getContext('2d'),slider=el('slider'),pos=el('pos'),variants=el('variants');
+const hits=[],total=r=>r[1]+r[2]+r[3]+r[4],depth=r=>total(r)+r[5];
+function major(r){
+ const a=r.slice(1,5),m=Math.max(...a);
+ return m && a.indexOf(m)===a.lastIndexOf(m)?bases[a.indexOf(m)]:'–';
+}
+rows.forEach((r,i)=>{if(r[10])hits.push(i)});
+variants.add(new Option('보고된 변이 '+hits.length+'개',''));
+hits.forEach(i=>variants.add(new Option('위치 '+(i+1),i)));
+variants.disabled=el('next').disabled=el('prev').disabled=!hits.length;
+el('size').textContent=n.toLocaleString()+' bp';slider.max=pos.max=n;
+let p=hits[0]??0, spacing=24,start,end,step,origin;
+function pick(i){
+ p=Math.min(n-1,Math.max(0,Math.round(i)));
+ pos.value=slider.value=p+1;variants.value=rows[p][10]?String(p):'';
+ draw();
+}
+function info(i){
+ const r=rows[i],t=total(r);
+ el('summary').textContent='위치 '+(i+1)+'   ·   REF '+r[0]+'   ·   Major '+major(r)+'   ·   Depth '+depth(r)+'×   ·   Mean BQ '+(r[8]??'–')+(r[10]?'   ◆ 보고된 변이':'');
+ el('counts').replaceChildren();
+ [...bases,'N','Del','Ins'].forEach((b,j)=>{
+   const span=document.createElement('span'),label=document.createElement('b');
+   label.style.color=colors[j]||'#52667e';label.textContent=b;
+   span.append(label,' '+r[j+1]+(j<4&&t?' ('+(100*r[j+1]/t).toFixed(1)+'%)':''));
+   el('counts').append(span);
+ });
+ el('ins').textContent=(t?'':'A/C/G/T 판독 없음  ')+(r[9]?'삽입 '+r[9]:'');
+}
+function draw(){
+ const w=cv.clientWidth,h=272,d=window.devicePixelRatio||1,L=75;
+ if(w<L+16)return;
+ cv.width=w*d;cv.height=h*d;ctx.scale(d,d);
+ const count=Math.min(n,Math.max(1,Math.floor((w-L-10)/spacing)));
+ start=Math.min(n-count,Math.max(0,p-Math.floor(count/2)));end=start+count;
+ step=Math.min(spacing*1.5,(w-L-10)/count);origin=L+step/2;
+ const x=i=>origin+(i-start)*step;
+ const text=(s,a,b,color='#52667e',font='11px system-ui')=>{
+   ctx.textAlign='center';ctx.font=font;ctx.fillStyle=color;ctx.fillText(s,a,b);
+ };
+ function box(a,b,width,height,color){ctx.fillStyle=color;ctx.fillRect(a,b,width,height)}
+ box(0,21,w,43,'#f5f8fc');
+ box(x(p)-step/2,0,step,270,'#ffedbd');
+ const maxD=Math.max(1,...rows.slice(start,end).map(depth));
+ for(const [s,y] of [['REF',38],['Major',58],['100%',91],['50%',151],['0%',211],['Depth',241],[maxD+'×',258]])text(s,33,y);
+ for(const y of [87,147,207,266])box(L,y,w-L-8,1,'#dbe3ed');
+ for(let i=start;i<end;i++){
+   const r=rows[i],a=x(i),m=major(r);
+   if((i+1)%5===0){text(i+1,a,14);box(a,65,1,142,'#e6ebf3')}
+   if(r[10])text('◆',a,77,'#9b5706');
+   if(m!=='–'&&r[0]!==m)box(a-step*.44,42,step*.88,20,'#ffd6cf');
+   [r[0],m].forEach((b,k)=>text(b,a,38+k*20,colors[bases.indexOf(b)]||'#677589','bold 15px monospace'));
+   if(!total(r))text('–',a,184);
+   if(r[6]||r[7])text((r[6]?'−':'')+(r[7]?'+':''),a,222,'#8547aa','bold 12px monospace');
+   box(a-step*.43,266-37*depth(r)/maxD,step*.86,37*depth(r)/maxD,i===p?'#274dc8':'#94adcb');
+ }
+ // Join adjacent schematic peaks at the baseline. Preserve exact heights, including ties.
+ for(let j=0;j<4;j++){
+   ctx.beginPath();ctx.strokeStyle=colors[j];ctx.lineWidth=1.9;
+   for(let i=start;i<end;i++){
+     const r=rows[i],v=r[j+1];if(!v)continue;
+     const a=x(i),b=207-120*v/total(r),s=step*(.49-j*.046);
+     ctx.moveTo(a-s,207);ctx.bezierCurveTo(a-.32*s,207,a-.45*s,b,a,b);
+     ctx.bezierCurveTo(a+.45*s,b,a+.32*s,207,a+s,207);
+   }
+   ctx.stroke();
+ }
+ info(p);
+}
+el('jump').onsubmit=e=>{e.preventDefault();pick(+pos.value-1)};
+slider.oninput=()=>pick(+slider.value-1);
+variants.onchange=()=>{if(variants.value!=='')pick(+variants.value)};
+el('next').onclick=()=>pick(hits.find(i=>i>p)??hits[0]);
+el('prev').onclick=()=>pick([...hits].reverse().find(i=>i<p)??hits[hits.length-1]);
+el('plus').onclick=()=>{spacing=Math.min(60,spacing+6);draw()};
+el('out').onclick=()=>{spacing=Math.max(15,spacing-6);draw()};
+for(const [id,dir] of [['left',-1],['right',1]])el(id).onclick=()=>pick(p+dir*Math.max(1,Math.floor((end-start)/2)));
+const index=e=>start+Math.round((e.clientX-cv.getBoundingClientRect().left-origin)/step);
+cv.onpointermove=e=>{const i=index(e);info(i>=start&&i<end?i:p)};
+cv.onpointerleave=()=>info(p);
+cv.onclick=e=>{const i=index(e);if(i>=start&&i<end)pick(i)};
+cv.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();pick(p+(e.key==='ArrowLeft'?-1:1))}};
+new ResizeObserver(draw).observe(cv);pick(p);
+</script></html>"""
