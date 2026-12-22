@@ -222,27 +222,29 @@ def preview_svg(df, position):
     return "".join(out) + "</svg>"
 
 
-def render(st, bam, fasta, details, display):
-    st.markdown("#### Site QC · Primary + Supplementary (v4)")
-    st.caption("분석에 사용한 BAM 기준 · 원본 전체 FASTQ와 다를 수 있습니다. "
-               "기존 variant 판정에는 영향을 주지 않습니다.")
+def render(st, bam, fasta, details, display, cache_key="_site_qc"):
+    st.markdown("#### Interactive viewer")
     if not bam.is_file() or not fasta.is_file():
         st.info("Site QC에는 sorted BAM과 분석 당시의 reference FASTA가 필요합니다.")
         return
     depth_file = bam.with_name(bam.name.removesuffix(".sorted.bam") + ".depth.txt")
     key = f"site_unique_v4:{bam}:{bam.stat().st_mtime_ns}:{fasta.stat().st_mtime_ns}"
-    if st.button("Interactive viewer 열기", key=key):
+    if st.session_state.get(cache_key, (None, None))[0] != key:
         try:
             with st.spinner("위치별 염기 수를 집계하고 있습니다."):
-                st.session_state["_site_qc"] = (key, read_qc(bam, fasta))
+                st.session_state[cache_key] = (key, read_qc(bam, fasta))
         except (OSError, ValueError, RuntimeError) as exc:
-            st.session_state.pop("_site_qc", None)
+            st.session_state.pop(cache_key, None)
             st.error(f"Site QC 계산 실패 · {exc}")
             return
-    saved, df = st.session_state.get("_site_qc", (None, None))
+    saved, df = st.session_state.get(cache_key, (None, None))
     if saved != key:
         return
-    if "PipelineDepth" not in df and depth_file.is_file():
+    compare = depth_file.is_file() and st.checkbox(
+        "Pipeline depth 비교", value=False, key=key+"compare",
+        help="기존 depth.txt의 정렬 수를 겹쳐 표시합니다. 동일 리드의 중복 정렬 때문에 차이가 날 수 있습니다.",
+    )
+    if compare and "PipelineDepth" not in df:
         try:
             with fasta.open(encoding="utf-8") as handle:
                 contig = handle.readline().strip()[1:].split()[0]
@@ -252,38 +254,35 @@ def render(st, bam, fasta, details, display):
     hits = sorted({int(d["Position"]) for d in details if str(d.get("Position","")).isdigit()
                    and 1 <= int(d["Position"]) <= len(df)})
     df["Reported"] = df.Pos.isin(hits)
-    st.download_button("전체 위치 QC 다운로드 (CSV)", df.to_csv(index=False).encode("utf-8-sig"),
-                       bam.name.removesuffix(".sorted.bam") + ".site_qc.csv", "text/csv", key=key+"csv")
-    st.caption("Depth = A+C+G+T+N · 비율과 MeanBQ는 A/C/G/T 기준 · MeanBQ는 염기 Phred 산술평균. "
-               "Del은 해당 위치 결실, Ins는 해당 위치 직후 삽입입니다. N에는 모호한 염기가 포함됩니다. "
-               "위치별 동일 QNAME은 한 번만 집계합니다. 겹치면 Primary 우선, 같은 유형에서는 높은 BQ 우선. Secondary, duplicate 및 QC fail 제외, MAPQ/BQ 최소 0, BAQ 미적용. "
-               "기존 depth 및 VCF와 필터가 달라 수치가 다를 수 있습니다.")
     name = bam.name.removesuffix(".sorted.bam")
-    graph = depth_svg(df)
-    doc = trace_document(df, name, graph)
-    st.download_button("전체 Depth 그래프 저장 (SVG)", graph.encode(), name + ".depth.svg",
-                       "image/svg+xml", key=key+"depth")
-    st.caption("전체 Depth · 파랑은 Site QC, 주황은 기존 depth.txt입니다. Pipeline은 중복 구간까지 포함할 수 있어 Site QC보다 높을 수 있습니다.")
-    if "PipelineDepth" not in df:
-        st.caption("기존 depth.txt를 사용할 수 없어 Site QC만 표시합니다.")
-    st.download_button("Interactive viewer 저장 (HTML)", doc.encode("utf-8"),
-                       name + ".site_qc.html", "text/html", key=key+"html")
-    st.caption("A 녹색 · C 파랑 · G 검정 · T 빨강 | 피크 높이는 ONT 염기별 지지율입니다. 실제 Sanger 신호가 아닙니다.")
-    st.markdown("#### Interactive viewer")
-    st.caption("뷰어 안을 클릭한 뒤 Ctrl+F 또는 ⌘F로 검색하세요. 그래프가 비어 있으면 저장한 HTML을 브라우저에서 열어보세요.")
+    view = df.drop(columns=["PipelineDepth"]) if not compare and "PipelineDepth" in df else df
+    graph = depth_svg(view)
+    doc = trace_document(view, name, graph)
+    st.caption("위치별 read ID를 한 번씩 집계합니다. 그래프 클릭으로 위치 이동 · Ctrl+F로 서열 검색")
+    if compare and "PipelineDepth" in df:
+        st.caption("파랑은 Site QC, 주황은 기존 Pipeline depth입니다. Pipeline은 겹치는 정렬을 중복 집계할 수 있습니다.")
     try:
         from streamlit.components.v1 import html as embed_html
         embed_html(doc, height=980, scrolling=True)
     except Exception as exc:
         st.warning(f"인터랙티브 그래프를 표시하지 못했습니다. {exc}")
         st.image(graph, use_container_width=True)
-    center = int(st.number_input("피크 미리보기 위치", min_value=1, max_value=len(df),
-                                 value=hits[0] if hits else 1, key=key+"center"))
-    st.image(preview_svg(df, center), use_container_width=True)
-    display(df.iloc[center-1:center][["Pos","Ref","Depth","PrimaryDepth","SupplementaryDepth","OverlapRemoved","A","C","G","T","N","Del","Ins","MeanBQ"]])
-    if hits:
-        st.markdown("**보고된 변이 위치**")
-        display(df[df.Reported][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","NonRef%","MeanBQ"]])
+    with st.expander("정적 피크 미리보기 및 집계 기준"):
+        st.caption("Depth = A+C+G+T+N · 비율과 MeanBQ는 A/C/G/T 기준입니다. "
+                   "Del은 해당 위치 결실, Ins는 직후 삽입입니다. N은 모호한 염기를 포함합니다. "
+                   "Primary와 Supplementary가 겹치면 Primary를 우선합니다. "
+                   "같은 유형에서는 높은 BQ 우선, Secondary·duplicate·QC fail 제외, MAPQ/BQ 최소 0, BAQ 미적용. "
+                   "분석에 사용한 BAM 기준으로, 전체 FASTQ 및 VCF와 수치가 다를 수 있습니다.")
+        center = int(st.number_input("피크 미리보기 위치", min_value=1, max_value=len(df),
+                                     value=hits[0] if hits else 1, key=key+"center"))
+        st.image(preview_svg(df, center), use_container_width=True)
+        display(df.iloc[center-1:center][["Pos","Ref","Depth","PrimaryDepth","SupplementaryDepth","OverlapRemoved","A","C","G","T","N","Del","Ins","MeanBQ"]])
+    st.download_button("Interactive viewer 저장 (HTML)", doc.encode("utf-8"),
+                       name + ".site_qc.html", "text/html", key=key+"html", on_click="ignore")
+    st.download_button("전체 Depth 그래프 저장 (SVG)", graph.encode(), name + ".depth.svg",
+                       "image/svg+xml", key=key+"depth", on_click="ignore")
+    st.download_button("전체 위치 QC 다운로드 (CSV)", view.to_csv(index=False).encode("utf-8-sig"),
+                       name + ".site_qc.csv", "text/csv", key=key+"csv", on_click="ignore")
 
 
 def trace_document(df, name, graph=None):
@@ -421,7 +420,7 @@ gaps.onchange=()=>{if(gaps.value!==''){pick(Number(gaps.value));gaps.value=''}};
 function showDepth(i){
  const r=rows[i];
  readout.textContent=(i+1).toLocaleString()+' bp   ·   Site QC '+depth(r)+'× (주 '+r[12]+' + 보조 '+r[13]+')'+
-   (r[11]!=null?'   ·   Pipeline '+r[11]+'×':'   ·   Pipeline 자료 없음');
+   (r[11]!=null?'   ·   Pipeline '+r[11]+'×':'');
  el('depthCursor').style.left=(7+90*i/Math.max(1,n-1))+'%';
 }
 function overviewIndex(e){
