@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import csv
+from datetime import datetime
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 import base64
@@ -22,10 +24,11 @@ except (ImportError, ModuleNotFoundError):
 else:
     PYARROW_AVAILABLE = True
 
-from ont_ui.audit import append_usage_event
+from ont_ui.audit import KST, append_usage_event
 from ont_ui.batch import (
     REFERENCE_SUFFIXES,
     BatchExecutionError,
+    BatchJob,
     BatchPreparationError,
     BatchSettings,
     ServerPathUpload,
@@ -344,6 +347,8 @@ def _analysis_settings(mode: str) -> dict[str, object]:
 
 
 def _close_settings_page() -> None:
+    st.session_state["show_history"] = False
+    st.session_state.pop("history_detail", None)
     st.session_state["show_analysis_settings"] = False
 
 
@@ -352,6 +357,8 @@ def _remember_identity_field(field: str) -> None:
 
 
 def _open_settings_page() -> None:
+    st.session_state["show_history"] = False
+    st.session_state.pop("history_detail", None)
     st.session_state["show_analysis_settings"] = True
 
 
@@ -809,9 +816,9 @@ def _result_status_html(status: str) -> str:
     return f'<span class="{css}">{label}</span>'
 
 
-def _render_batch_results(result: dict[str, object], job) -> None:
+def _render_batch_results(result: dict[str, object], job, *, history=False) -> None:
     st.divider()
-    st.subheader("최근 완료한 분석 결과")
+    st.subheader("저장된 분석 결과" if history else "최근 완료한 분석 결과")
     st.caption(f"실행 폴더 · {job.job_dir.name}")
     audit = result.get("audit", {})
     if isinstance(audit, dict) and audit:
@@ -960,6 +967,11 @@ def _render_batch_results(result: dict[str, object], job) -> None:
                 "분석이 중단되었습니다. 위 표에서 마지막으로 생성된 단계와 "
                 "처음 Missing/Incomplete인 단계를 확인하세요."
             )
+            if history:
+                bam = sample_dir / f"{sample_name}.sorted.bam"
+                ref = job.job_dir / "staged" / "references" / job.experiment_name / f"{sample_name}.fasta"
+                if bam.is_file() and ref.is_file():
+                    _inline_viewer(bam, ref, [], "_saved_site_qc")
             return
 
         st.write(
@@ -977,7 +989,8 @@ def _render_batch_results(result: dict[str, object], job) -> None:
             _display_table(pd.DataFrame(details))
 
         reference = job.job_dir / "staged" / "references" / job.experiment_name / f"{sample_name}.fasta"
-        _inline_viewer(sample_dir / f"{sample_name}.sorted.bam", reference, details or [])
+        _inline_viewer(sample_dir / f"{sample_name}.sorted.bam", reference, details or [],
+                       "_saved_site_qc" if history else "_site_qc")
         st.markdown("#### 결과 파일")
 
         download_columns = st.columns(4)
@@ -1078,42 +1091,151 @@ def _inline_viewer(bam, reference, details, cache_key="_site_qc"):
         st.error(f"Interactive viewer 오류 · {type(exc).__name__} · {exc}")
 
 
-def _saved_viewer():
+def _open_history_page():
+    st.session_state["show_analysis_settings"] = False
+    st.session_state["show_history"] = True
+    st.session_state.pop("history_detail", None)
 
-    state = st.session_state.get("batch_result")
-    current = state["job"].job_dir.name if state else ""
-    run = st.text_input("실행 폴더명 · 이전 결과는 ui_runs 바로 아래 폴더명 입력",
-                        value="", key="trace_run_" + current).strip()
-    if not run:
-        st.info("이전 분석의 실행 폴더명을 입력하세요.")
+
+def _history_entries(root, log_path):
+    """Index batch manifests without opening read data or regenerating reports."""
+    events = {}
+    warnings = []
+    if log_path.is_file():
+        try:
+            with log_path.open(encoding="utf-8-sig", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    if row.get("job_id") and row.get("event") in {"COMPLETED", "FAILED", "STARTED"}:
+                        events[row["job_id"]] = row
+        except (OSError, UnicodeError, csv.Error):
+            warnings.append("사용 기록 일부를 읽지 못해 실행 폴더의 정보로 표시합니다.")
+    if not root.exists():
+        return [], warnings
+    entries = []
+    skipped = 0
+    for folder in root.iterdir():
+        manifest = folder / "batch_manifest.json"
+        try:
+            if folder.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+                continue
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            experiment = data["experiment_name"]
+            samples = data["samples"]
+            if (not isinstance(experiment, str) or not experiment
+                    or experiment in {".", ".."} or Path(experiment).name != experiment
+                    or any(c in experiment for c in "*?[]")
+                    or not isinstance(samples, list) or not samples):
+                raise ValueError("invalid batch")
+            for sample in samples:
+                name = sample["sample_name"]
+                if not isinstance(name, str) or not name or name in {".", ".."} or Path(name).name != name:
+                    raise ValueError("invalid sample")
+            event = events.get(folder.name, {})
+            stamp = event.get("timestamp_kst")
+            try:
+                date = datetime.fromisoformat(stamp).astimezone(KST)
+            except (TypeError, ValueError):
+                date = datetime.fromtimestamp(manifest.stat().st_mtime, KST)
+            job = BatchJob(folder, folder / "batch_config.yaml", manifest, experiment, len(samples))
+            entries.append(dict(job=job, date=date, project=event.get("project_name") or experiment,
+                                analyst=event.get("user_name") or "—", event=event.get("event", "")))
+        except (OSError, ValueError, TypeError, KeyError):
+            skipped += 1
+    if skipped:
+        warnings.append(f"읽을 수 없는 실행 기록 {skipped}개를 건너뛰었습니다.")
+    entries.sort(key=lambda r: (r["date"], r["job"].job_dir.name), reverse=True)
+    return entries, warnings
+
+
+def _history_result(entry):
+    job = entry["job"]
+    # Staged input reads may be symlinks. History only needs results and references.
+    for sub in ("results", "staged", "staged/references", "downloads"):
+        if (job.job_dir / sub).is_symlink():
+            raise ValueError("연결된 외부 결과 폴더는 열 수 없습니다.")
+    roots = [p for p in (job.job_dir / "results").glob(job.experiment_name + "_*") if p.is_dir()]
+    if not roots:
+        raise ValueError("저장된 분석 결과가 없습니다. 실행이 완료되었는지 확인하세요.")
+    for folder in roots + [job.job_dir / "staged" / "references" / job.experiment_name]:
+        if folder.is_symlink() or any(p.is_symlink() for p in folder.glob("*")):
+            raise ValueError("외부 연결 파일이 포함된 결과는 열 수 없습니다.")
+    for folder in roots:
+        if any(p.is_symlink() for p in folder.glob("*/*")):
+            raise ValueError("외부 연결 파일이 포함된 결과는 열 수 없습니다.")
+    result = collect_batch_results(job)
+    result["audit"] = {
+        "project_name": entry["project"], "user_name": entry["analyst"],
+        "completed_at": entry["date"].strftime("%Y-%m-%d %H:%M:%S") if entry["event"] == "COMPLETED" else "—",
+    }
+    return result
+
+
+def _history_page():
+    st.title("Analysis History")
+    if st.session_state.get("running_batch") is not None:
+        _show_running_batch()
+    detail = st.session_state.get("history_detail")
+    if detail:
+        if st.button("← 목록으로", key="history_back"):
+            st.session_state.pop("history_detail", None)
+            st.rerun()
+            return
+        if detail["event"] in {"FAILED", "STARTED"}:
+            st.warning("완료 기록이 없는 분석입니다. 일부 결과가 누락될 수 있습니다.")
+        for key in ("history_search", "history_page_no"):
+            if key in st.session_state:
+                st.session_state[key] = st.session_state[key]
+        _render_batch_results(detail["result"], detail["job"], history=True)
         return
-    if run == current:
-        st.info("현재 분석은 위 Sample QC에서 샘플을 선택하세요.")
+    try:
+        entries, warnings = _history_entries(UI_RUN_ROOT.resolve(), USAGE_LOG_PATH)
+    except OSError as exc:
+        st.error(f"분석 기록 폴더를 열 수 없습니다 · {exc}")
         return
-    if run in {".", ".."} or Path(run).name != run:
-        st.warning("경로 대신 실행 폴더명만 입력하세요.")
+    for warning in warnings:
+        st.warning(warning)
+    search_col, refresh_col = st.columns([5, 1])
+    query = search_col.text_input("프로젝트 또는 분석자 검색", placeholder="프로젝트명, 분석자 또는 날짜",
+                                  key="history_search").strip().casefold()
+    refresh_col.button("새로고침", key="history_refresh")
+    matches = [r for r in entries if query in
+               f"{r['project']} {r['analyst']} {r['date']:%Y-%m-%d}".casefold()]
+    st.caption(f"총 {len(matches):,}건 · 최신순 · 한국 시간 · 로그가 없으면 실행 기록 파일의 수정일 표시")
+    if not matches:
+        st.info("조건에 맞는 분석 기록이 없습니다." if query else "저장된 분석 기록이 없습니다.")
         return
-    root = UI_RUN_ROOT.resolve()
-    job_path = (root / run).resolve()
-    if job_path.parent != root or not (job_path / "batch_manifest.json").is_file():
-        st.warning("해당 실행 폴더의 batch_manifest.json을 찾지 못했습니다.")
-        return
-    def safe(path):
-        return job_path in path.resolve().parents and path.is_file()
-    bams = sorted(p for p in (job_path / "results").glob("*/*/*.sorted.bam") if safe(p))
-    if not bams:
-        st.warning("이 실행 폴더에서 완료된 sorted BAM을 찾지 못했습니다.")
-        return
-    bam = st.selectbox("Viewer sample", bams, format_func=lambda p: p.parent.name,
-                       key="trace_sample_" + run)
-    name = bam.name.removesuffix(".sorted.bam")
-    refs = [p for p in (job_path / "staged" / "references").glob("*/*.fasta")
-            if p.name == name + ".fasta" and safe(p)]
-    if len(refs) != 1:
-        st.warning("분석 당시의 reference FASTA를 하나로 확인할 수 없습니다.")
-        return
-    st.caption("이전 실행은 위치 번호나 서열로 탐색하세요. 보고된 변이 목록은 현재 세션에서만 제공됩니다.")
-    _inline_viewer(bam, refs[0], [], "_saved_site_qc")
+    pages = (len(matches) + 9) // 10
+    if st.session_state.get("history_page_no", 1) > pages:
+        st.session_state["history_page_no"] = 1
+    page = int(st.number_input("페이지", 1, pages, 1, key="history_page_no")) if pages > 1 else 1
+    widths = [2.3, 3, 1.8, 1, 1.5, 1.2]
+    with st.container(border=True):
+        for col, title in zip(st.columns(widths), ["Date", "Project", "Analyst", "Samples", "Status", ""]):
+            if title:
+                col.markdown(f"**{title}**")
+        for row in matches[(page-1)*10:page*10]:
+            job = row["job"]
+            event = row["event"]
+            status = {"COMPLETED": "완료", "FAILED": "실패", "STARTED": "완료 미확인"}.get(event, "기록 없음")
+            active = st.session_state.get("running_batch")
+            running = active is not None and active[0].job_dir == job.job_dir
+            if running:
+                status = "분석 중"
+            cols = st.columns(widths)
+            for col, value in zip(cols, [row["date"].strftime("%Y-%m-%d %H:%M"), row["project"],
+                                          row["analyst"], str(job.sample_count), status]):
+                col.text(value)
+            if cols[-1].button("열기", key="history_open_"+job.job_dir.name, disabled=running,
+                               help=job.job_dir.name):
+                try:
+                    with st.spinner("저장된 결과를 읽고 있습니다."):
+                        result = _history_result(row)
+                except Exception as exc:
+                    st.error(f"결과를 불러오지 못했습니다 · {exc}")
+                else:
+                    st.session_state["history_detail"] = {"job": job, "result": result, "event": event}
+                    st.rerun()
+                    return
 
 
 def _batch_ont_tab(settings: dict[str, object]) -> None:
@@ -1421,13 +1543,6 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
     batch_state = st.session_state.get("batch_result")
     if batch_state:
         _render_batch_results(batch_state["result"], batch_state["job"])
-
-    st.divider()
-    if st.toggle("이전 분석 결과 열기 · Interactive viewer", key="saved_viewer_open"):
-        try:
-            _saved_viewer()
-        except OSError as exc:
-            st.error(f"이전 분석 결과를 읽을 수 없습니다 · {exc}")
 
 
 def _raw_ont_tab(settings: dict[str, object]) -> None:
@@ -1754,22 +1869,30 @@ def _sidebar() -> dict[str, object]:
         st.markdown("### ONT Plasmid Analyzer")
         st.caption("ONT plasmid 변이 분석")
 
+        in_history = st.session_state.get("show_history", False)
+        in_settings = st.session_state.get("show_analysis_settings", False)
         st.button(
             "🧬  Batch analysis",
-            type="primary",
+            type="secondary" if in_history or in_settings else "primary",
             use_container_width=True,
             on_click=_close_settings_page,
             help="분석 화면으로 이동합니다.",
         )
-        _sidebar_tool_status()
-
+        st.button(
+            "Analysis History",
+            type="primary" if in_history else "secondary",
+            use_container_width=True,
+            on_click=_open_history_page,
+            help="저장한 분석 결과와 Interactive viewer를 엽니다.",
+        )
         st.button(
             "⚙ Analysis settings",
-            type="secondary",
+            type="primary" if in_settings else "secondary",
             use_container_width=True,
             on_click=_open_settings_page,
             help="선택한 분석의 설정을 가운데 화면에서 변경합니다.",
         )
+        _sidebar_tool_status()
         st.markdown(
             (
                 '<div class="sidebar-brand-footer">'
@@ -1787,9 +1910,16 @@ def main() -> None:
         page_icon="🧬",
         layout="wide",
     )
+    # Keep unsubmitted sample assignments when another page hides the widgets.
+    if st.session_state.get("show_history") or st.session_state.get("show_analysis_settings"):
+        for key in list(st.session_state):
+            if str(key).startswith("assignment_"):
+                st.session_state[key] = st.session_state[key]
     settings = _sidebar()
     _brand_header()
-    if st.session_state.get("show_analysis_settings", False):
+    if st.session_state.get("show_history", False):
+        _history_page()
+    elif st.session_state.get("show_analysis_settings", False):
         _settings_page()
     else:
         _batch_ont_tab(settings)
