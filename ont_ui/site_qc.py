@@ -138,7 +138,7 @@ def render(st, bam, fasta, details, display):
         st.info("Site QC에는 sorted BAM과 분석 당시의 reference FASTA가 필요합니다.")
         return
     key = f"site:{bam}:{bam.stat().st_mtime_ns}:{fasta.stat().st_mtime_ns}"
-    if st.button("Chromatogram 그래프 표시", key=key):
+    if st.button("Interactive viewer 열기", key=key):
         try:
             with st.spinner("위치별 염기 수를 집계하고 있습니다."):
                 st.session_state["_site_qc"] = (key, read_qc(bam, fasta))
@@ -160,20 +160,20 @@ def render(st, bam, fasta, details, display):
                "기존 depth 및 VCF와 필터가 달라 수치가 다를 수 있습니다.")
     name = bam.name.removesuffix(".sorted.bam")
     doc = trace_document(df, name)
-    st.download_button("인터랙티브 피크 뷰어 저장 (HTML)", doc.encode("utf-8"),
+    st.download_button("Interactive viewer 저장 (HTML)", doc.encode("utf-8"),
                        name + ".site_qc.html", "text/html", key=key+"html")
     st.caption("A 녹색 · C 파랑 · G 검정 · T 빨강 | 피크 높이는 ONT 염기별 지지율입니다. 실제 Sanger 신호가 아닙니다.")
+    st.markdown("#### Interactive viewer")
+    st.caption("뷰어 안을 클릭한 뒤 Ctrl+F 또는 ⌘F로 검색하세요. 그래프가 비어 있으면 저장한 HTML을 브라우저에서 열어보세요.")
+    try:
+        from streamlit.components.v1 import html as embed_html
+        embed_html(doc, height=690, scrolling=True)
+    except Exception as exc:
+        st.warning(f"인터랙티브 그래프를 표시하지 못했습니다. {exc}")
     center = int(st.number_input("피크 미리보기 위치", min_value=1, max_value=len(df),
                                  value=hits[0] if hits else 1, key=key+"center"))
     st.image(preview_svg(df, center), use_container_width=True)
     display(df.iloc[center-1:center][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","MeanBQ"]])
-    st.markdown("#### 인터랙티브 뷰어")
-    st.caption("아래 영역이 비어 있으면 위의 HTML 저장 버튼으로 내려받아 브라우저에서 열어보세요.")
-    try:
-        from streamlit.components.v1 import html as embed_html
-        embed_html(doc, height=575, scrolling=True)
-    except Exception as exc:
-        st.warning(f"인터랙티브 그래프를 표시하지 못했습니다. {exc}")
     if hits:
         st.markdown("**보고된 변이 위치**")
         display(df[df.Reported][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","NonRef%","MeanBQ"]])
@@ -189,7 +189,7 @@ def trace_document(df, name):
 
 _TRACE = r"""<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ONT Site QC · __NAME__</title>
+<title>Interactive viewer · __NAME__</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#203049;background:#fff;font:13px system-ui,sans-serif}
 main{max-width:1520px;margin:auto;border:1px solid #d6dee9;border-radius:12px;overflow:hidden}
@@ -204,8 +204,21 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 #scroll{padding:0 16px 8px 80px}article{border-top:1px solid #e2e8ef;padding:10px 14px;background:#fafbfd}
 #counts{margin-top:8px;font-variant-numeric:tabular-nums}#counts span{padding:4px 9px;border:1px solid #dfe5ee;border-radius:5px;background:white}
 #ins{max-height:44px;overflow:auto;word-break:break-all}footer{font-size:12px;color:#50647c}
+#find{padding:10px 14px 6px;border-bottom:1px solid #e1e7ee;display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+#query{min-width:145px;flex:1;font:14px monospace;letter-spacing:1px}
+#query:focus{outline:2px solid #2764dc}#find label{white-space:nowrap}
+#matchInfo{color:#204db4;font-weight:600;font-size:12px}
+#find div{width:100%;display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}
 </style>
-<main><header><strong>ONT · Site QC</strong><small>__NAME__</small><b id="size"></b></header>
+<main><header><strong>Interactive viewer</strong><small>__NAME__</small><b id="size"></b></header>
+<div id="find" role="search">
+<select id="target" aria-label="검색 대상"><option value="ref">Reference</option><option value="major">Major</option></select>
+<input id="query" type="search" placeholder="서열 검색  Ctrl+F" aria-label="서열 검색" autocomplete="off" spellcheck="false">
+<button id="backMatch" disabled title="Shift+Enter">이전</button><button id="nextMatch" disabled title="Enter">다음</button>
+<button id="clearFind" title="검색 지우기">×</button>
+<div><label><input id="both" type="checkbox"> 역상보 포함</label><label><input id="wrap" type="checkbox"> 원형 검색</label>
+<output id="matchInfo" aria-live="polite">Ctrl+F · Enter 다음 · Shift+Enter 이전</output></div>
+</div>
 <nav><form id="jump"><label for="pos">위치</label><input id="pos" type="number" min="1" required><button>이동</button></form>
 <section><button id="prev" title="이전 변이">‹</button><select id="variants" aria-label="보고된 변이"></select><button id="next" title="다음 변이">›</button></section>
 <section><button id="left" title="왼쪽으로 이동">←</button><button id="right" title="오른쪽으로 이동">→</button>
@@ -213,7 +226,7 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 <canvas tabindex="0" id="plot" aria-label="염기별 지지율과 depth. 좌우 방향키로 한 칸 이동"></canvas>
 <div id="scroll"><input type="range" min="1" id="slider" aria-label="전체 서열 탐색"></div>
 <article><div id="summary"></div><div id="counts"></div><div id="ins"></div></article>
-<footer>피크 클릭으로 위치 선택 · ← → 한 염기 이동 · 피크는 ONT 염기별 지지율을 그린 모식도입니다. 실제 Sanger 신호가 아닙니다. · Major = 최다 관측 염기 · ◆ 보고된 변이</footer></main>
+<footer>서열 검색은 문자 그대로 일치합니다(N 포함). Major는 삽입을 제외한 위치별 최다 염기입니다. · 피크 클릭으로 위치 선택 · ← → 한 염기 이동 · 피크는 ONT 염기별 지지율을 그린 모식도입니다. 실제 Sanger 신호가 아닙니다. · Major = 최다 관측 염기 · ◆ 보고된 변이</footer></main>
 <script>
 const rows=__ROWS__, n=rows.length, el=id=>document.getElementById(id);
 const bases='ACGT', colors=['#009446','#215cdd','#171d27','#dc303b'];
@@ -229,6 +242,55 @@ hits.forEach(i=>variants.add(new Option('위치 '+(i+1),i)));
 variants.disabled=el('next').disabled=el('prev').disabled=!hits.length;
 el('size').textContent=n.toLocaleString()+' bp';slider.max=pos.max=n;
 let p=hits[0]??0, spacing=24,start,end,step,origin;
+const target=el('target'), query=el('query'), message=el('matchInfo');
+const sequences={ref:rows.map(r=>r[0]).join(''),major:rows.map(major).join('')};
+let found=[], active=-1, span=0;
+function scan(seq,q,both,circular){
+ const matches=[];
+ if(!q.length||q.length>seq.length)return matches;
+ const hay=circular?seq+seq.slice(0,q.length-1):seq;
+ const letters='ACGTRYSWKMBDHVN', pair='TGCAYRSWMKVHDBN';
+ const rev=both?Array.from(q,b=>pair[letters.indexOf(b)]).reverse().join(''):'';
+ function collect(word,strand){
+   for(let i=hay.indexOf(word);i!==-1;i=hay.indexOf(word,i+1))matches.push({i,strand});
+ }
+ collect(q,rev===q?'±':'+');
+ if(rev&&rev!==q)collect(rev,'−');
+ return matches.sort((a,b)=>a.i-b.i);
+}
+function visit(k){
+ if(!found.length)return;
+ active=(k+found.length)%found.length;
+ const {i,strand}=found[active], last=i+span;
+ message.textContent=(active+1)+' / '+found.length+'   ·   '+(i+1)+(last>n?' ↻ ':'–')+((last-1)%n+1)+' bp   ·   '+strand;
+ pick(i);
+}
+function search(){
+ const q=query.value.toUpperCase().replace(/\s+/g,'');
+ found=[];active=-1;span=q.length;
+ if(!q) message.textContent='Ctrl+F · Enter 다음 · Shift+Enter 이전';
+ else if(/[^ACGTRYSWKMBDHVN]/.test(q))message.textContent='DNA 서열만 입력하세요';
+ else{
+   found=scan(sequences[target.value],q,el('both').checked,el('wrap').checked);
+   if(found.length)visit(0);
+   else message.textContent='일치하는 서열 없음';
+ }
+ el('backMatch').disabled=el('nextMatch').disabled=found.length<2;
+ if(!found.length)draw();
+}
+query.oninput=search;
+for(const control of [target,el('both'),el('wrap')])control.onchange=search;
+el('backMatch').onclick=()=>visit(active-1);
+el('nextMatch').onclick=()=>visit(active+1);
+el('clearFind').onclick=()=>{query.value='';search();query.focus()};
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){
+   e.preventDefault();query.focus();query.select();
+ }else if(e.target===query&&!e.isComposing){
+   if(e.key==='Enter'){e.preventDefault();visit(active+(e.shiftKey?-1:1))}
+   if(e.key==='Escape'){e.preventDefault();query.value='';search();cv.focus()}
+ }
+});
 function pick(i){
  p=Math.min(n-1,Math.max(0,Math.round(i)));
  pos.value=slider.value=p+1;variants.value=rows[p][10]?String(p):'';
@@ -265,9 +327,15 @@ function draw(){
  for(const y of [87,147,207,266])box(L,y,w-L-8,1,'#dbe3ed');
  for(let i=start;i<end;i++){
    const r=rows[i],a=x(i),m=major(r);
+   const matched=active>=0 && (i-found[active].i+n)%n<span;
+   if(matched){
+     box(a-step/2,21,step,43,'#d3f4ee');
+     box(a-step/2,65,step,142,'rgba(15,165,142,0.07)');
+   }
    if((i+1)%5===0){text(i+1,a,14);box(a,65,1,142,'#e6ebf3')}
    if(r[10])text('◆',a,77,'#9b5706');
    if(m!=='–'&&r[0]!==m)box(a-step*.44,42,step*.88,20,'#ffd6cf');
+   if(matched)box(a-step/2,target.value==='ref'?40:61,step,3,'#008875');
    [r[0],m].forEach((b,k)=>text(b,a,38+k*20,colors[bases.indexOf(b)]||'#677589','bold 15px monospace'));
    if(!total(r))text('–',a,184);
    if(r[6]||r[7])text((r[6]?'−':'')+(r[7]?'+':''),a,222,'#8547aa','bold 12px monospace');
