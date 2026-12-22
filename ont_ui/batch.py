@@ -23,12 +23,12 @@ from .results import (
     parse_vcf_variants,
     read_depth,
 )
-from .sequences import SequenceRecord, parse_single_sequence, sanitize_name, write_fasta
+from .sequences import IUPAC_DNA, SequenceRecord, parse_single_sequence, sanitize_name, write_fasta
 
 
 BARCODE_RE = re.compile(r"^barcode0*([0-9]+)$", re.IGNORECASE)
 FASTQ_SUFFIXES = (".fastq", ".fq", ".fastq.gz", ".fq.gz", ".gz")
-REFERENCE_SUFFIXES = (".fasta", ".fa", ".fna", ".txt")
+REFERENCE_SUFFIXES = (".fasta", ".fa", ".fna", ".txt", ".dna")
 GENERIC_READ_NAMES = {"read", "reads", "fastq", "fastq_pass", "pass", "fail"}
 
 
@@ -115,7 +115,7 @@ def _server_files(
             (
                 path
                 for path in root.rglob("*")
-                if path.is_file() and path.name.lower().endswith(suffixes)
+                if path.is_file() and (suffixes != REFERENCE_SUFFIXES or not path.name.startswith("._")) and path.name.lower().endswith(suffixes)
             ),
             key=lambda path: natural_key(path.relative_to(root).as_posix()),
         )
@@ -271,11 +271,48 @@ def uploaded_barcodes(files: Sequence[object]) -> dict[str, list[object]]:
     return dict(sorted(grouped.items(), key=lambda item: natural_key(item[0])))
 
 
+def _snapgene_dna(data: bytes, name: str) -> str:
+    """Read the DNA packet only. Do not interpret annotations as sequence."""
+    if len(data) < 19 or data[:13] != bytes.fromhex("09 0000000e") + b"SnapGene":
+        raise BatchPreparationError(f"{name}: SnapGene .dna 헤더를 확인할 수 없습니다.")
+    if int.from_bytes(data[13:15], "big") != 1:
+        raise BatchPreparationError(f"{name}: SnapGene DNA 문서만 지원합니다.")
+    offset = 19
+    sequence = None
+    while offset < len(data):
+        if len(data) - offset < 5:
+            raise BatchPreparationError(f"{name}: 불완전한 SnapGene 패킷 헤더입니다.")
+        tag = data[offset]
+        length = int.from_bytes(data[offset+1:offset+5], "big")
+        offset += 5
+        end = offset + length
+        if end > len(data):
+            raise BatchPreparationError(f"{name}: SnapGene 파일이 잘렸습니다.")
+        if tag == 0:
+            if sequence is not None or length < 2:
+                raise BatchPreparationError(f"{name}: 단일 DNA 서열을 확인할 수 없습니다.")
+            payload = data[offset+1:end]
+            if not payload.isascii():
+                raise BatchPreparationError(f"{name}: 지원하지 않는 DNA 인코딩입니다.")
+            sequence = payload.decode("ascii").upper()
+            if set(sequence) - IUPAC_DNA:
+                raise BatchPreparationError(f"{name}: 지원하지 않는 염기 기호가 있습니다.")
+        offset = end
+    if not sequence:
+        raise BatchPreparationError(f"{name}: DNA 서열 패킷이 없습니다.")
+    return sequence
+
+
 def parse_uploaded_reference(uploaded: object) -> SequenceRecord:
     name = str(getattr(uploaded, "name", "reference.fasta"))
     try:
         raw = uploaded.getvalue()  # type: ignore[attr-defined]
-        text = raw.decode("utf-8-sig")
+        if name.lower().endswith(".dna"):
+            text = _snapgene_dna(raw, name)
+        else:
+            text = raw.decode("utf-8-sig")
+    except OSError as exc:
+        raise BatchPreparationError(f"{name}: 파일 읽기 실패 · {exc}") from exc
     except UnicodeDecodeError as exc:
         raise BatchPreparationError(f"{name}: UTF-8 FASTA/plain DNA text is required.") from exc
     except AttributeError as exc:
