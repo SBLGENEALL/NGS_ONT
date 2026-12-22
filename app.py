@@ -966,14 +966,7 @@ def _render_batch_results(result: dict[str, object], job) -> None:
         if details:
             _display_table(pd.DataFrame(details))
 
-        from ont_ui.site_qc import render as render_site_qc
-        render_site_qc(
-            st,
-            sample_dir / f"{sample_name}.sorted.bam",
-            job.job_dir / "staged" / "references" / job.experiment_name / f"{sample_name}.fasta",
-            details or [],
-            _display_table,
-        )
+        st.markdown("[Chromatogram Viewer 열기 ↑](#chromatogram-viewer)")
 
         download_columns = st.columns(4)
         with download_columns[0]:
@@ -1062,8 +1055,61 @@ def _show_running_batch() -> None:
     st.rerun()
 
 
+def _chromatogram_panel():
+    from ont_ui.site_qc import render as show_trace, preview_svg  # version check
+
+    state = st.session_state.get("batch_result")
+    current = state["job"].job_dir.name if state else ""
+    run = st.text_input("실행 폴더명 · 이전 결과는 ui_runs 바로 아래 폴더명 입력",
+                        value=current, key="trace_run_" + current).strip()
+    if not run:
+        st.info("분석이 완료되면 실행 폴더가 자동으로 선택됩니다. 이전 분석은 실행 폴더명을 입력하세요.")
+        return
+    if run in {".", ".."} or Path(run).name != run:
+        st.warning("경로 대신 실행 폴더명만 입력하세요.")
+        return
+    root = UI_RUN_ROOT.resolve()
+    job_path = (root / run).resolve()
+    if job_path.parent != root or not (job_path / "batch_manifest.json").is_file():
+        st.warning("해당 실행 폴더의 batch_manifest.json을 찾지 못했습니다.")
+        return
+    def safe(path):
+        return job_path in path.resolve().parents and path.is_file()
+    bams = sorted(p for p in (job_path / "results").glob("*/*/*.sorted.bam") if safe(p))
+    if not bams:
+        st.warning("이 실행 폴더에서 완료된 sorted BAM을 찾지 못했습니다.")
+        return
+    bam = st.selectbox("Chromatogram sample", bams, format_func=lambda p: p.parent.name,
+                       key="trace_sample_" + run)
+    name = bam.name.removesuffix(".sorted.bam")
+    refs = [p for p in (job_path / "staged" / "references").glob("*/*.fasta")
+            if p.name == name + ".fasta" and safe(p)]
+    if len(refs) != 1:
+        st.warning("분석 당시의 reference FASTA를 하나로 확인할 수 없습니다.")
+        return
+    details = []
+    if current == run and state:
+        for item in state["result"].get("samples", []):
+            if item.get("sample_name") == name:
+                details = item.get("variant_details") or []
+                break
+    else:
+        st.caption("이전 실행은 위치 번호로 탐색할 수 있습니다. 보고된 변이 목록은 현재 세션에서만 제공됩니다.")
+    show_trace(st, bam, refs[0], details, _display_table)
+
+
 def _batch_ont_tab(settings: dict[str, object]) -> None:
     st.title("Batch analysis")
+    st.subheader("Chromatogram Viewer", anchor="chromatogram-viewer")
+    st.caption("Site QC v2 · ONT 염기별 지지율 · 현재 분석 또는 저장된 결과")
+    if st.toggle("피크 그래프 보기", key="trace_open_v2"):
+        try:
+            _chromatogram_panel()
+        except ImportError as exc:
+            st.error(f"ont_ui/site_qc.py를 같은 배포본으로 업데이트하세요. {exc}")
+        except Exception as exc:
+            st.error(f"Chromatogram Viewer 오류 · {type(exc).__name__} · {exc}")
+    st.divider()
     st.caption("폴더를 선택한 뒤 각 Reference에 분석할 ONT sample을 직접 지정하세요.")
 
     identity_panel = st.container(border=True)
