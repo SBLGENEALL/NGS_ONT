@@ -97,6 +97,67 @@ def read_qc(bam: Path, fasta: Path):
     return frame
 
 
+def pipeline_depth(path, contig, length):
+    """Only compare complete, consecutive coordinates from this reference."""
+    values = []
+    with path.open(encoding="utf-8") as lines:
+        for line in lines:
+            key, pos, count = line.rstrip().split("\t")
+            value = int(count)
+            if key != contig or int(pos) != len(values)+1 or value < 0 or len(values) >= length:
+                raise ValueError("depth 좌표 또는 reference 불일치")
+            values.append(value)
+    if len(values) != length:
+        raise ValueError("depth 파일 길이 불일치")
+    return values
+
+
+def depth_runs(values):
+    """Return inclusive 1-based intervals of exactly zero or one read."""
+    runs = []
+    for pos, value in enumerate(values, 1):
+        if value not in (0, 1):
+            continue
+        if runs and runs[-1][1] == pos-1 and runs[-1][2] == value:
+            runs[-1][1] = pos
+        else:
+            runs.append([pos, pos, value])
+    return runs
+
+
+def depth_svg(df):
+    """Draw all positions, including zeros, without binning or smoothing."""
+    site = df.Depth.tolist()
+    original = df.PipelineDepth.tolist() if "PipelineDepth" in df else []
+    length = len(site)
+    high = max(1, max(site), max(original, default=0))
+    def x(i):
+        return 70 + 900*i/max(1, length-1)
+    out = ['<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="220" viewBox="0 0 1000 220">',
+           '<rect width="1000" height="220" fill="white"/>',
+           '<g font-family="sans-serif" font-size="14" fill="#42546c">',
+           '<text x="70" y="19" fill="#185abc">Site QC</text>']
+    if original:
+        out.append('<text x="155" y="19" fill="#af5100">Pipeline (incl. supplementary)</text>')
+    for tick in sorted({round(high*k/4) for k in range(5)}):
+        y = 170 - tick/high*135
+        out.append(f'<path d="M70 {y}H970" stroke="#e0e6ee"/><text x="60" y="{y+5}" text-anchor="end">{tick}×</text>')
+    for i in sorted({round((length-1)*k/6) for k in range(7)}):
+        out.append(f'<text x="{x(i)}" y="208" text-anchor="middle">{i+1:,}</text>')
+    for values, color, width in [(original, "#d77914", 3.3), (site, "#185abc", 1.7)]:
+        if not values:
+            continue
+        points = " ".join(f"{x(i):.3f},{170-135*v/high:.3f}" for i,v in enumerate(values))
+        out.append(f'<polyline points="{points}" stroke="{color}" stroke-width="{width}" stroke-linecap="round" fill="none"/>')
+        if length == 1:
+            out.append(f'<circle cx="70" cy="{170-135*values[0]/high}" r="3" fill="{color}"/>')
+    for a,b,v in depth_runs(site):
+        color = "#be264b" if v == 0 else "#e7aa23"
+        out.append(f'<rect x="{x(a-1)}" y="178" width="{max(1,x(b-1)-x(a-1))}" height="7" fill="{color}"/>')
+    out.append('</g></svg>')
+    return "".join(out)
+
+
 def preview_svg(df, position):
     """Native static preview even when embedded JavaScript is restricted."""
     from html import escape
@@ -137,6 +198,7 @@ def render(st, bam, fasta, details, display):
     if not bam.is_file() or not fasta.is_file():
         st.info("Site QC에는 sorted BAM과 분석 당시의 reference FASTA가 필요합니다.")
         return
+    depth_file = bam.with_name(bam.name.removesuffix(".sorted.bam") + ".depth.txt")
     key = f"site:{bam}:{bam.stat().st_mtime_ns}:{fasta.stat().st_mtime_ns}"
     if st.button("Interactive viewer 열기", key=key):
         try:
@@ -149,6 +211,13 @@ def render(st, bam, fasta, details, display):
     saved, df = st.session_state.get("_site_qc", (None, None))
     if saved != key:
         return
+    if "PipelineDepth" not in df and depth_file.is_file():
+        try:
+            with fasta.open(encoding="utf-8") as handle:
+                contig = handle.readline().strip()[1:].split()[0]
+            df["PipelineDepth"] = pipeline_depth(depth_file, contig, len(df))
+        except (ValueError, IndexError, OSError) as exc:
+            st.warning(f"기존 depth를 비교할 수 없습니다 · {exc}")
     hits = sorted({int(d["Position"]) for d in details if str(d.get("Position","")).isdigit()
                    and 1 <= int(d["Position"]) <= len(df)})
     df["Reported"] = df.Pos.isin(hits)
@@ -159,7 +228,13 @@ def render(st, bam, fasta, details, display):
                "주 정렬만 집계하며 duplicate 및 QC fail 제외, MAPQ/BQ 최소 0, BAQ 미적용. "
                "기존 depth 및 VCF와 필터가 달라 수치가 다를 수 있습니다.")
     name = bam.name.removesuffix(".sorted.bam")
-    doc = trace_document(df, name)
+    graph = depth_svg(df)
+    doc = trace_document(df, name, graph)
+    st.download_button("전체 Depth 그래프 저장 (SVG)", graph.encode(), name + ".depth.svg",
+                       "image/svg+xml", key=key+"depth")
+    st.caption("전체 Depth · 파랑은 Site QC, 주황은 기존 depth.txt입니다. 두 값 모두 분석에 사용한 BAM 기준입니다.")
+    if "PipelineDepth" not in df:
+        st.caption("기존 depth.txt를 사용할 수 없어 Site QC만 표시합니다.")
     st.download_button("Interactive viewer 저장 (HTML)", doc.encode("utf-8"),
                        name + ".site_qc.html", "text/html", key=key+"html")
     st.caption("A 녹색 · C 파랑 · G 검정 · T 빨강 | 피크 높이는 ONT 염기별 지지율입니다. 실제 Sanger 신호가 아닙니다.")
@@ -167,9 +242,10 @@ def render(st, bam, fasta, details, display):
     st.caption("뷰어 안을 클릭한 뒤 Ctrl+F 또는 ⌘F로 검색하세요. 그래프가 비어 있으면 저장한 HTML을 브라우저에서 열어보세요.")
     try:
         from streamlit.components.v1 import html as embed_html
-        embed_html(doc, height=690, scrolling=True)
+        embed_html(doc, height=980, scrolling=True)
     except Exception as exc:
         st.warning(f"인터랙티브 그래프를 표시하지 못했습니다. {exc}")
+        st.image(graph, use_container_width=True)
     center = int(st.number_input("피크 미리보기 위치", min_value=1, max_value=len(df),
                                  value=hits[0] if hits else 1, key=key+"center"))
     st.image(preview_svg(df, center), use_container_width=True)
@@ -179,12 +255,18 @@ def render(st, bam, fasta, details, display):
         display(df[df.Reported][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","NonRef%","MeanBQ"]])
 
 
-def trace_document(df, name):
+def trace_document(df, name, graph=None):
     """Offline viewer. Each curve is an illustration of discrete support, not raw signal."""
     import html
     cols = ["Ref","A","C","G","T","N","Del","Ins","MeanBQ","Insertions","Reported"]
+    if "PipelineDepth" in df:
+        cols.append("PipelineDepth")
     data = df[cols].to_json(orient="values").replace("<", r"\u003c")
-    return _TRACE.replace("__ROWS__", data).replace("__NAME__", html.escape(name))
+    import json
+    return (_TRACE.replace("__ROWS__", data)
+            .replace("__RUNS__", json.dumps(depth_runs(df.Depth.tolist())))
+            .replace("__GRAPH__", graph or depth_svg(df))
+            .replace("__NAME__", html.escape(name)))
 
 
 _TRACE = r"""<!doctype html><html lang="ko"><meta charset="utf-8">
@@ -209,6 +291,12 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 #query:focus{outline:2px solid #2764dc}#find label{white-space:nowrap}
 #matchInfo{color:#204db4;font-weight:600;font-size:12px}
 #find div{width:100%;display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}
+#overview{position:relative;cursor:crosshair;touch-action:pan-y}
+#overview svg{width:100%;height:auto;display:block}
+#depthCursor{position:absolute;top:13%;bottom:15%;width:1px;background:#102a46;pointer-events:none}
+#depthReadout{font-weight:600;color:#224373;font-variant-numeric:tabular-nums}
+.depthHead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 14px;border-top:1px solid #e0e6ee}
+#gaps{max-width:100%;margin-left:auto}
 </style>
 <main><header><strong>Interactive viewer</strong><small>__NAME__</small><b id="size"></b></header>
 <div id="find" role="search">
@@ -223,6 +311,9 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 <section><button id="prev" title="이전 변이">‹</button><select id="variants" aria-label="보고된 변이"></select><button id="next" title="다음 변이">›</button></section>
 <section><button id="left" title="왼쪽으로 이동">←</button><button id="right" title="오른쪽으로 이동">→</button>
 <button id="out" title="축소">−</button><button id="plus" title="확대">＋</button></section></nav>
+<div class="depthHead"><strong>Full-length depth</strong><output id="depthReadout"></output><select id="gaps" aria-label="낮은 depth 구간으로 이동"></select></div>
+<div id="overview">__GRAPH__<span id="depthCursor"></span></div>
+<div class="depthHead"><small>1 bp ~ 전체 길이 · 클릭하면 아래 피크로 이동 · Site QC 하단 띠</small><b style="color:#be264b">0×</b><b style="color:#996300">1×</b><small>두 선이 겹치면 값이 같습니다. 1× 피크는 단일 판독입니다.</small></div>
 <canvas tabindex="0" id="plot" aria-label="염기별 지지율과 depth. 좌우 방향키로 한 칸 이동"></canvas>
 <div id="scroll"><input type="range" min="1" id="slider" aria-label="전체 서열 탐색"></div>
 <article><div id="summary"></div><div id="counts"></div><div id="ins"></div></article>
@@ -291,8 +382,28 @@ document.addEventListener('keydown',e=>{
    if(e.key==='Escape'){e.preventDefault();query.value='';search();cv.focus()}
  }
 });
+const overview=el('overview'), readout=el('depthReadout'), gaps=el('gaps');
+const intervals=__RUNS__;
+gaps.add(new Option('0× / 1× 구간 이동 ('+intervals.length+')',''));
+intervals.forEach(([a,b,v])=>gaps.add(new Option(a+'–'+b+' bp · '+v+'×',a-1)));
+gaps.disabled=!intervals.length;
+gaps.onchange=()=>{if(gaps.value!==''){pick(Number(gaps.value));gaps.value=''}};
+function showDepth(i){
+ const r=rows[i];
+ readout.textContent=(i+1).toLocaleString()+' bp   ·   Site QC '+depth(r)+'×'+
+   (r.length>11?'   ·   Pipeline '+r[11]+'×':'   ·   Pipeline 자료 없음');
+ el('depthCursor').style.left=(7+90*i/Math.max(1,n-1))+'%';
+}
+function overviewIndex(e){
+ const rect=overview.getBoundingClientRect();
+ return Math.max(0,Math.min(n-1,Math.round(((e.clientX-rect.left)/rect.width-.07)/.90*(n-1))));
+}
+overview.onpointermove=e=>showDepth(overviewIndex(e));
+overview.onpointerleave=()=>showDepth(p);
+overview.onclick=e=>{pick(overviewIndex(e));cv.focus({preventScroll:true})};
 function pick(i){
  p=Math.min(n-1,Math.max(0,Math.round(i)));
+ showDepth(p);
  pos.value=slider.value=p+1;variants.value=rows[p][10]?String(p):'';
  draw();
 }
