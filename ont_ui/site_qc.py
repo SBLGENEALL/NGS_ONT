@@ -97,6 +97,39 @@ def read_qc(bam: Path, fasta: Path):
     return frame
 
 
+def preview_svg(df, position):
+    """Native static preview even when embedded JavaScript is restricted."""
+    from html import escape
+    colors = ["#00864b", "#205dcf", "#141923", "#d62c3d"]
+    start = max(0, min(position-11, len(df)-21))
+    rows = list(df.iloc[start:start+21].itertuples(index=False))
+    out = ['<svg xmlns="http://www.w3.org/2000/svg" width="940" height="262" viewBox="0 0 940 262">',
+           '<rect width="940" height="262" fill="white"/>']
+    def label(x,y,s,color="#465872",size=13):
+        out.append(f'<text x="{x}" y="{y}" text-anchor="middle" font-family="monospace" font-size="{size}" fill="{color}">{escape(str(s))}</text>')
+    for y,s in [(18,"Pos"),(40,"REF"),(61,"Major"),(84,"100%"),(144,"50%"),(204,"0%"),(228,"Depth"),(250,"Del/Ins")]:
+        label(39,y,s)
+    for y in (80,140,200):
+        out.append(f'<path d="M80 {y}H930" stroke="#dbe2ec"/>')
+    for j,r in enumerate(rows):
+        x = 100+40*j
+        if position == r.Pos:
+            out.append(f'<rect x="{x-19}" width="38" height="260" fill="#ffdc75" opacity=".42"/>')
+        counts = [r.A,r.C,r.G,r.T]
+        major = BASES[counts.index(max(counts))] if counts.count(max(counts))==1 else "-"
+        label(x,18,r.Pos,size=10)
+        label(x,40,r.Ref)
+        label(x,61,major,"#b43320" if major != r.Ref else "#203049")
+        label(x,228,r.Depth,size=11)
+        label(x,250,f"{r.Del}/{r.Ins}",size=10)
+        for k,v in enumerate(counts):
+            if v:
+                y = 200 - 120*v/sum(counts)
+                w = 20-2*k
+                out.append(f'<path d="M{x-w} 200 C{x-5} 200 {x-w/2} {y} {x} {y} S{x+5} 200 {x+w} 200" fill="none" stroke="{colors[k]}" stroke-width="2"/>')
+    return "".join(out) + "</svg>"
+
+
 def render(st, bam, fasta, details, display):
     st.markdown("#### Site QC · 염기별 read 지지 수")
     st.caption("분석에 사용한 BAM 기준 · 원본 전체 FASTQ와 다를 수 있습니다. "
@@ -105,7 +138,7 @@ def render(st, bam, fasta, details, display):
         st.info("Site QC에는 sorted BAM과 분석 당시의 reference FASTA가 필요합니다.")
         return
     key = f"site:{bam}:{bam.stat().st_mtime_ns}:{fasta.stat().st_mtime_ns}"
-    if st.button("선택한 sample의 Site QC 계산", key=key):
+    if st.button("Chromatogram 그래프 표시", key=key):
         try:
             with st.spinner("위치별 염기 수를 집계하고 있습니다."):
                 st.session_state["_site_qc"] = (key, read_qc(bam, fasta))
@@ -129,9 +162,18 @@ def render(st, bam, fasta, details, display):
     doc = trace_document(df, name)
     st.download_button("인터랙티브 피크 뷰어 저장 (HTML)", doc.encode("utf-8"),
                        name + ".site_qc.html", "text/html", key=key+"html")
-    if getattr(st, "__name__", "") == "streamlit":
+    st.caption("A 녹색 · C 파랑 · G 검정 · T 빨강 | 피크 높이는 ONT 염기별 지지율입니다. 실제 Sanger 신호가 아닙니다.")
+    center = int(st.number_input("피크 미리보기 위치", min_value=1, max_value=len(df),
+                                 value=hits[0] if hits else 1, key=key+"center"))
+    st.image(preview_svg(df, center), use_container_width=True)
+    display(df.iloc[center-1:center][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","MeanBQ"]])
+    st.markdown("#### 인터랙티브 뷰어")
+    st.caption("아래 영역이 비어 있으면 위의 HTML 저장 버튼으로 내려받아 브라우저에서 열어보세요.")
+    try:
         from streamlit.components.v1 import html as embed_html
         embed_html(doc, height=575, scrolling=True)
+    except Exception as exc:
+        st.warning(f"인터랙티브 그래프를 표시하지 못했습니다. {exc}")
     if hits:
         st.markdown("**보고된 변이 위치**")
         display(df[df.Reported][["Pos","Ref","Depth","A","C","G","T","N","Del","Ins","NonRef%","MeanBQ"]])
