@@ -966,6 +966,15 @@ def _render_batch_results(result: dict[str, object], job) -> None:
         if details:
             _display_table(pd.DataFrame(details))
 
+        from ont_ui.site_qc import render as render_site_qc
+        render_site_qc(
+            st,
+            sample_dir / f"{sample_name}.sorted.bam",
+            job.job_dir / "staged" / "references" / job.experiment_name / f"{sample_name}.fasta",
+            details or [],
+            _display_table,
+        )
+
         download_columns = st.columns(4)
         with download_columns[0]:
             _download_file_button(
