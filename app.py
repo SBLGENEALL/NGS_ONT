@@ -877,11 +877,9 @@ def _render_batch_results(result: dict[str, object], job) -> None:
         mime="text/csv",
         type="primary",
     )
-    with st.expander(
-        "Intermediate QC 및 결과 파일",
-        expanded=False,
-    ):
-        st.caption("Sample 하나를 선택하면 1/6~6/6 진행 상태와 중간 결과를 확인할 수 있습니다.")
+    with st.container(border=True):
+        st.subheader("Sample QC")
+        st.caption("선택한 샘플의 QC와 Interactive viewer가 아래에 함께 표시됩니다.")
         if not samples:
             st.info("표시할 분석 결과가 없습니다.")
             return
@@ -978,7 +976,9 @@ def _render_batch_results(result: dict[str, object], job) -> None:
         if details:
             _display_table(pd.DataFrame(details))
 
-        st.markdown("[Interactive viewer 열기 ↑](#chromatogram-viewer)")
+        reference = job.job_dir / "staged" / "references" / job.experiment_name / f"{sample_name}.fasta"
+        _inline_viewer(sample_dir / f"{sample_name}.sorted.bam", reference, details or [])
+        st.markdown("#### 결과 파일")
 
         download_columns = st.columns(4)
         with download_columns[0]:
@@ -1067,15 +1067,28 @@ def _show_running_batch() -> None:
     st.rerun()
 
 
-def _chromatogram_panel():
-    from ont_ui.site_qc import render as show_trace, preview_svg  # version check
+@st.fragment
+def _inline_viewer(bam, reference, details, cache_key="_site_qc"):
+    try:
+        from ont_ui.site_qc import render
+        render(st, bam, reference, details, _display_table, cache_key=cache_key)
+    except ImportError as exc:
+        st.error(f"ont_ui/site_qc.py를 같은 배포본으로 업데이트하세요. {exc}")
+    except Exception as exc:
+        st.error(f"Interactive viewer 오류 · {type(exc).__name__} · {exc}")
+
+
+def _saved_viewer():
 
     state = st.session_state.get("batch_result")
     current = state["job"].job_dir.name if state else ""
     run = st.text_input("실행 폴더명 · 이전 결과는 ui_runs 바로 아래 폴더명 입력",
-                        value=current, key="trace_run_" + current).strip()
+                        value="", key="trace_run_" + current).strip()
     if not run:
-        st.info("분석이 완료되면 실행 폴더가 자동으로 선택됩니다. 이전 분석은 실행 폴더명을 입력하세요.")
+        st.info("이전 분석의 실행 폴더명을 입력하세요.")
+        return
+    if run == current:
+        st.info("현재 분석은 위 Sample QC에서 샘플을 선택하세요.")
         return
     if run in {".", ".."} or Path(run).name != run:
         st.warning("경로 대신 실행 폴더명만 입력하세요.")
@@ -1099,29 +1112,12 @@ def _chromatogram_panel():
     if len(refs) != 1:
         st.warning("분석 당시의 reference FASTA를 하나로 확인할 수 없습니다.")
         return
-    details = []
-    if current == run and state:
-        for item in state["result"].get("samples", []):
-            if item.get("sample_name") == name:
-                details = item.get("variant_details") or []
-                break
-    else:
-        st.caption("이전 실행은 위치 번호로 탐색할 수 있습니다. 보고된 변이 목록은 현재 세션에서만 제공됩니다.")
-    show_trace(st, bam, refs[0], details, _display_table)
+    st.caption("이전 실행은 위치 번호나 서열로 탐색하세요. 보고된 변이 목록은 현재 세션에서만 제공됩니다.")
+    _inline_viewer(bam, refs[0], [], "_saved_site_qc")
 
 
 def _batch_ont_tab(settings: dict[str, object]) -> None:
     st.title("Batch analysis")
-    st.subheader("Interactive viewer", anchor="chromatogram-viewer")
-    st.caption("Site QC v3 · 서열 검색 · ONT 염기별 지지율 · 현재 분석 또는 저장된 결과")
-    if st.toggle("피크 그래프 보기", key="trace_open_v2"):
-        try:
-            _chromatogram_panel()
-        except ImportError as exc:
-            st.error(f"ont_ui/site_qc.py를 같은 배포본으로 업데이트하세요. {exc}")
-        except Exception as exc:
-            st.error(f"Interactive viewer 오류 · {type(exc).__name__} · {exc}")
-    st.divider()
     st.caption("폴더를 선택한 뒤 각 Reference에 분석할 ONT sample을 직접 지정하세요.")
 
     identity_panel = st.container(border=True)
@@ -1425,6 +1421,14 @@ def _batch_ont_tab(settings: dict[str, object]) -> None:
     batch_state = st.session_state.get("batch_result")
     if batch_state:
         _render_batch_results(batch_state["result"], batch_state["job"])
+
+    st.divider()
+    if st.toggle("이전 분석 결과 열기 · Interactive viewer", key="saved_viewer_open"):
+        try:
+            _saved_viewer()
+        except OSError as exc:
+            st.error(f"이전 분석 결과를 읽을 수 없습니다 · {exc}")
+
 
 def _raw_ont_tab(settings: dict[str, object]) -> None:
     st.subheader("Raw Oxford Nanopore read analysis")
