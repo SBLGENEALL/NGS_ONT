@@ -29,7 +29,7 @@ class TestSiteQC(unittest.TestCase):
         noop=lambda *a,**kw:None
         st=SimpleNamespace(markdown=noop,caption=noop,session_state={},button=lambda *a,**kw:True,
             download_button=noop,columns=lambda n:[st,st],selectbox=lambda label,hits,**kw:hits[0],
-            number_input=lambda label,**kw:kw['value'],line_chart=noop,bar_chart=noop,warning=noop)
+            number_input=lambda label,**kw:kw['value'],image=noop,warning=noop)
         import contextlib
         st.spinner=lambda label:contextlib.nullcontext()
         with patch('ont_ui.site_qc.read_qc',return_value=df):
