@@ -70,3 +70,31 @@ class TestSiteQC(unittest.TestCase):
             self.assertEqual(df.loc[1,['C','T','N','Ins','NonRef%']].tolist(),[3,1,1,1,25])
             self.assertEqual(df.loc[2,'Del'],1)
             self.assertEqual(df.loc[1,'MeanBQ'],30)
+
+class TestDepthOverview(unittest.TestCase):
+    def test_boundaries(self):
+        from ont_ui.site_qc import depth_runs, depth_svg, trace_document
+        from xml.etree import ElementTree
+        values=[0]*724+[1]*975+[97]*301
+        self.assertEqual(depth_runs(values),[[1,724,0],[725,1699,1]])
+        self.assertEqual(depth_runs([1,1,3,0]),[[1,2,1],[4,4,0]])
+        df=site_table([], 'r', 'A'*2000)
+        df['Depth']=df['A']=values
+        df['PipelineDepth']=97
+        df['Reported']=False
+        paths=ElementTree.fromstring(depth_svg(df)).findall('.//{*}polyline')
+        self.assertEqual([len(x.attrib['points'].split()) for x in paths],[2000,2000])
+        doc=trace_document(df,'test')
+        self.assertIn('[[1, 724, 0], [725, 1699, 1]]',doc)
+        self.assertNotIn('__GRAPH__',doc)
+        self.assertNotIn('__ROWS__',doc)
+    def test_compare(self):
+        import tempfile
+        from ont_ui.site_qc import pipeline_depth
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'x.depth.txt'
+            path.write_text('r\t1\t0\nr\t2\t99\n')
+            self.assertEqual(pipeline_depth(path,'r',2),[0,99])
+            for name, length in [('other',2),('r',1),('r',3)]:
+                with self.assertRaises(ValueError):
+                    pipeline_depth(path,name,length)
