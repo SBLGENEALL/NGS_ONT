@@ -225,7 +225,7 @@ def render(st, bam, fasta, details, display, cache_key="_site_qc"):
     view = df.drop(columns=["PipelineDepth"]) if not compare and "PipelineDepth" in df else df
     graph = depth_svg(view)
     doc = trace_document(view, name, graph)
-    st.caption("피크 드래그 후 Ctrl+C로 Reference 서열 복사 · Ctrl+F로 검색")
+    st.caption("피크 위에서 휠로 좌우 이동 · 드래그 중에도 휠로 선택 연장 · Ctrl+C로 Reference 복사")
     if compare and "PipelineDepth" in df:
         st.caption("파랑은 Site QC, 주황은 기존 Pipeline depth입니다. Pipeline은 겹치는 정렬을 중복 집계할 수 있습니다.")
     try:
@@ -307,7 +307,7 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 <div id="scroll"><input type="range" min="1" id="slider" aria-label="전체 서열 탐색"></div>
 <article><div id="summary"></div><div id="counts"></div><div id="ins"></div></article>
 <textarea id="clip" aria-label="선택한 Reference 서열" readonly tabindex="-1"></textarea>
-<footer><span id="selection" role="status"></span>드래그 중 좌우 가장자리에 머물거나 휠을 굴려 선택 범위를 확장하세요. Ctrl+C / ⌘C로 Reference 복사 · ◆ 보고된 변이 · 피크는 ONT 염기별 지지율입니다.</footer></main>
+<footer><span id="selection" role="status"></span>피크 위에서 휠로 좌우 이동 · 드래그 중에는 휠이나 가장자리 자동 이동으로 선택 연장. Ctrl+C / ⌘C로 Reference 복사 · ◆ 보고된 변이 · 피크는 ONT 염기별 지지율입니다.</footer></main>
 <script>
 const rows=__ROWS__, n=rows.length, el=id=>document.getElementById(id);
 const bases='ACGT', colors=['#009446','#215cdd','#171d27','#dc303b'];
@@ -491,20 +491,21 @@ function extendDrag(){
  setRange(Math.min(drag.i,j),Math.max(drag.i,j));
  draw();
 }
-function panDrag(amount){
+function panView(amount){
  const count=end-start;
  const nextStart=Math.max(0,Math.min(n-count,start+amount));
  if(nextStart===start)return;
  p=nextStart+Math.floor(count/2);
  pos.value=slider.value=p+1;variants.value=rows[p][10]?String(p):'';
- showDepth(p);draw();extendDrag();
+ showDepth(p);draw();
+ if(drag)extendDrag();
 }
 function edgeScroll(){
  const x=drag.x-cv.getBoundingClientRect().left;
  const left=origin-step/2,right=left+(end-start)*step;
  const edge=Math.min(30,(right-left)/4);
- if(x<left+edge)panDrag(-Math.min(12,Math.ceil((left+edge-x)/4)));
- else if(x>right-edge)panDrag(Math.min(12,Math.ceil((x-right+edge)/4)));
+ if(x<left+edge)panView(-Math.min(12,Math.ceil((left+edge-x)/4)));
+ else if(x>right-edge)panView(Math.min(12,Math.ceil((x-right+edge)/4)));
 }
 cv.onpointerdown=e=>{
  const i=indexAt(e.clientX);
@@ -520,12 +521,12 @@ cv.onpointermove=e=>{
  const i=indexAt(e.clientX);
  info(i>=start&&i<end?i:p);
 };
-cv.addEventListener('wheel',e=>{
- if(!drag||e.ctrlKey)return;
+document.addEventListener('wheel',e=>{
+ if(e.ctrlKey||(!drag&&e.target!==cv))return;
  const delta=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;
  if(!delta)return;
  e.preventDefault();
- panDrag(Math.sign(delta)*Math.max(1,Math.floor((end-start)/4)));
+ panView(Math.sign(delta)*Math.max(1,Math.floor((end-start)/4)));
 },{passive:false});
 cv.onpointerup=e=>{
  if(!drag||e.pointerId!==drag.id)return;
