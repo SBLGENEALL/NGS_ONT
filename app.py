@@ -25,6 +25,7 @@ else:
     PYARROW_AVAILABLE = True
 
 from ont_ui.audit import KST, append_usage_event
+from ont_ui.consensus_zip import final_consensus_zip
 from ont_ui.batch import (
     REFERENCE_SUFFIXES,
     BatchExecutionError,
@@ -353,7 +354,8 @@ def _close_settings_page() -> None:
 
 
 def _remember_identity_field(field: str) -> None:
-    st.session_state[f"draft_{field}"] = st.session_state[field]
+    if field in st.session_state:
+        st.session_state[f"draft_{field}"] = st.session_state[field]
 
 
 def _open_settings_page() -> None:
@@ -854,6 +856,8 @@ def _render_batch_results(result: dict[str, object], job, *, history=False) -> N
                     else None
                 ),
                 "Mean depth": sample.get("mean_depth"),
+                "Minimum site depth": sample.get("minimum_site_depth"),
+                "Sites below target": sample.get("sites_below_target"),
                 "Coverage ≥1× (%)": (
                     float(sample["coverage_1x"]) * 100
                     if sample.get("coverage_1x") is not None
@@ -884,6 +888,19 @@ def _render_batch_results(result: dict[str, object], job, *, history=False) -> N
         mime="text/csv",
         type="primary",
     )
+    if samples:
+        names = list(dict.fromkeys(str(sample["sample_name"]) for sample in samples))
+        root = result.get("result_root")
+        archive, skipped = final_consensus_zip(Path(root), names) if root else (b"", names)
+        if archive:
+            st.download_button(
+                f"Final consensus FASTA 일괄 다운로드 (ZIP) · {len(names) - len(skipped)}/{len(names)}개",
+                data=archive, file_name=f"{job.experiment_name}_final_consensus.zip",
+                mime="application/zip", key=f"final_zip_{job.job_dir.name}", on_click="ignore",
+            )
+        if skipped:
+            with st.expander(f"최종 FASTA가 없거나 읽을 수 없는 샘플 · {len(skipped)}개"):
+                st.text("\n".join(skipped))
     with st.container(border=True):
         st.subheader("Sample QC")
         st.caption("선택한 샘플의 QC와 Interactive viewer가 아래에 함께 표시됩니다.")
@@ -910,6 +927,9 @@ def _render_batch_results(result: dict[str, object], job, *, history=False) -> N
         sample_name = str(sample.get("sample_name", "sample"))
         sample_dir = Path(result_root) / sample_name if result_root else Path("/__missing__")
 
+        if sample.get("sites_below_target"):
+            st.warning(f"{sample['sites_below_target']:,}개 위치가 목표 {sample['site_depth_target']}× 미만입니다. "
+                       f"최저 depth는 {sample['minimum_site_depth']}×입니다.")
         st.markdown("#### Read QC")
         read_qc_metrics = st.columns(5)
         merged_reads = sample.get("merged_reads")
@@ -1719,12 +1739,11 @@ def _settings_page() -> None:
                 help="동시에 처리할 ONT sample의 최대 개수입니다.",
             )
             updated["screening_depth"] = st.number_input(
-                "Screening depth (×, 0 = all reads)",
+                "Minimum depth per site (×)",
                 min_value=0,
                 value=int(current.get("screening_depth", BatchSettings.screening_depth)),
-                step=100,
-                help="0은 전체 분석입니다. 양수는 QC 통과 reads에서 무작위로 뽑을 목표 입력량(×)입니다. "
-                     "실제 매핑 depth는 달라질 수 있고, 저빈도 변이 검출력이 낮아질 수 있습니다.",
+                step=1,
+                help="전체 QC 통과 reads를 매핑합니다. 기준 미만인 위치가 하나라도 있으면 REVIEW로 표시합니다. 0은 이 판정을 끕니다.",
             )
             updated["min_length"] = st.number_input(
                 "Minimum read length",
@@ -1805,7 +1824,7 @@ def _sidebar() -> dict[str, object]:
                     linear-gradient(155deg, #172EAE 0%, #4A38D0 53%, #A978EE 100%);
             }
             [data-testid="stSidebar"] [data-testid="stSidebarContent"] {
-                padding-bottom:210px;
+                padding-bottom:1rem;
             }
             [data-testid="stSidebar"] h1,
             [data-testid="stSidebar"] h2,
@@ -1840,12 +1859,8 @@ def _sidebar() -> dict[str, object]:
             [data-testid="stSidebar"] [data-testid="stButton"] button[kind="primary"] p {
                 color:#2639A7;
             }
-            [data-testid="stSidebar"] [data-testid="stButton"]:has(button[kind="secondary"]) {
-                position:fixed; left:1.5rem; bottom:6.6rem; width:220px;
-                z-index:1000;
-            }
             .sidebar-brand-footer {
-                position:fixed; left:1.5rem; bottom:1rem; width:220px;
+                margin:2rem auto 0; width:100%; max-width:220px;
                 box-sizing:border-box; z-index:999; padding:4px 8px;
                 background:transparent; border:0; box-shadow:none;
             }

@@ -350,7 +350,8 @@ def _write_config(path: Path, job: BatchJob, settings: BatchSettings) -> None:
         ("parallel_jobs", max(1, min(64, settings.parallel_jobs))),
         ("min_read_length", max(0, settings.min_read_length)),
         ("min_read_quality", max(0, settings.min_read_quality)),
-        ("screening_depth", max(0, settings.screening_depth)),
+        ("screening_depth", 0),  # Use all available reads for site-level QC.
+        ("site_depth_target", max(0, settings.screening_depth)),
         ("variant_caller", "bcftools"),
         ("pilon_jar", ""),
         ("pilon_mem", "16G"),
@@ -478,7 +479,7 @@ def prepare_batch_job(
                     "edge_margin": settings.edge_margin if settings.circular else 0,
                 },
                 "pipeline_settings": {
-                    "screening_depth": settings.screening_depth,
+                    "site_depth_target": max(0, settings.screening_depth),
                     "min_read_length": settings.min_read_length,
                     "min_read_quality": settings.min_read_quality,
                 },
@@ -600,10 +601,14 @@ def collect_batch_results(job: BatchJob) -> dict[str, object]:
             )
             continue
         mapping = parse_flagstat(flagstat)
-        depth, _ = read_depth(depth_file)
         reference_path = staged_reference_dir / f"{sample_name}.fasta"
         reference_text = reference_path.read_text(encoding="utf-8")
         reference = parse_single_sequence(reference_text, default_name=sample_name)
+        length = len(reference.sequence)
+        depth, points = read_depth(depth_file, max_chart_points=max(1, length))
+        target = int(manifest.get("pipeline_settings", {}).get("site_depth_target", 0))
+        minimum = depth.min_depth if depth.positions == length else 0
+        below = length - sum(value >= target for _, value in points) if target else None
         events = (
             parse_vcf_variants(
                 vcf,
@@ -632,6 +637,7 @@ def collect_batch_results(job: BatchJob) -> dict[str, object]:
             mapping.mapping_rate is None
             or mapping.mapping_rate < 0.8
             or depth.coverage_1x < 0.95
+            or bool(below)
             or review > 0
         )
         status = "REVIEW" if low_qc else ("VARIANT" if passed else "CLEAN")
@@ -642,6 +648,9 @@ def collect_batch_results(job: BatchJob) -> dict[str, object]:
                 "total_reads": mapping.total_reads,
                 "mapping_rate": mapping.mapping_rate,
                 "mean_depth": depth.mean_depth,
+                "minimum_site_depth": minimum,
+                "site_depth_target": target or None,
+                "sites_below_target": below,
                 "coverage_1x": depth.coverage_1x,
                 "coverage_10x": depth.coverage_10x,
                 "merged_reads": merged_reads or None,
@@ -667,6 +676,7 @@ def collect_batch_results(job: BatchJob) -> dict[str, object]:
         "Reference", "Sample #", "Sample ID", "Output name", "Status", "Total reads",
         "Merged reads", "Filtered reads", "Read retention", "Read N50", "Mean read Q",
         "Q10 reads", "Q20 reads", "Q30 reads", "Mapping rate", "Mean depth",
+        "Minimum site depth", "Site depth target", "Sites below target",
         "Coverage 1x", "Coverage 10x", "Variants",
         "PASS variants", "REVIEW variants", "SNP", "Insertion", "Deletion",
     ]
@@ -692,6 +702,9 @@ def collect_batch_results(job: BatchJob) -> dict[str, object]:
                 "Q30 reads": sample.get("q30_read_fraction"),
                 "Mapping rate": sample.get("mapping_rate"),
                 "Mean depth": sample.get("mean_depth"),
+                "Minimum site depth": sample.get("minimum_site_depth"),
+                "Site depth target": sample.get("site_depth_target"),
+                "Sites below target": sample.get("sites_below_target"),
                 "Coverage 1x": sample.get("coverage_1x"),
                 "Coverage 10x": sample.get("coverage_10x"),
                 "Variants": sample.get("variants"),

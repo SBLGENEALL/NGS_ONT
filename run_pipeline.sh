@@ -329,7 +329,7 @@ process_one() {
         | samtools sort -@ "$THREADS" -o "$SORTED_BAM" -
     samtools index "$SORTED_BAM"
     samtools flagstat "$SORTED_BAM" > "$SAMPLE_DIR/${REF_NAME}.flagstat.txt"
-    samtools depth -a "$SORTED_BAM" > "$SAMPLE_DIR/${REF_NAME}.depth.txt"
+    samtools depth -aa "$SORTED_BAM" > "$SAMPLE_DIR/${REF_NAME}.depth.txt"
 
     # 4. Raw samtools consensus: useful for ambiguous N inspection
     local SAMTOOLS_CONSENSUS_FASTA="$SAMPLE_DIR/${REF_NAME}.samtools.consensus.fasta"
