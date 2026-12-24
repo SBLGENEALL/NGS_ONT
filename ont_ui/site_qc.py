@@ -307,7 +307,7 @@ form,section{display:flex;align-items:center;gap:4px}section:last-child{margin-l
 <div id="scroll"><input type="range" min="1" id="slider" aria-label="전체 서열 탐색"></div>
 <article><div id="summary"></div><div id="counts"></div><div id="ins"></div></article>
 <textarea id="clip" aria-label="선택한 Reference 서열" readonly tabindex="-1"></textarea>
-<footer><span id="selection" role="status"></span>드래그 후 Ctrl+C / ⌘C로 Reference 복사 · ◆ 보고된 변이 · 피크는 ONT 염기별 지지율입니다.</footer></main>
+<footer><span id="selection" role="status"></span>드래그 중 좌우 가장자리에 머물거나 휠을 굴려 선택 범위를 확장하세요. Ctrl+C / ⌘C로 Reference 복사 · ◆ 보고된 변이 · 피크는 ONT 염기별 지지율입니다.</footer></main>
 <script>
 const rows=__ROWS__, n=rows.length, el=id=>document.getElementById(id);
 const bases='ACGT', colors=['#009446','#215cdd','#171d27','#dc303b'];
@@ -485,32 +485,62 @@ el('prev').onclick=()=>pick([...hits].reverse().find(i=>i<p)??hits[hits.length-1
 el('plus').onclick=()=>{spacing=Math.min(60,spacing+6);draw()};
 el('out').onclick=()=>{spacing=Math.max(15,spacing-6);draw()};
 for(const [id,dir] of [['left',-1],['right',1]])el(id).onclick=()=>pick(p+dir*Math.max(1,Math.floor((end-start)/2)));
-const index=e=>start+Math.round((e.clientX-cv.getBoundingClientRect().left-origin)/step);
+const indexAt=x=>start+Math.round((x-cv.getBoundingClientRect().left-origin)/step);
+function extendDrag(){
+ const j=Math.max(start,Math.min(end-1,indexAt(drag.x)));
+ setRange(Math.min(drag.i,j),Math.max(drag.i,j));
+ draw();
+}
+function panDrag(amount){
+ const count=end-start;
+ const nextStart=Math.max(0,Math.min(n-count,start+amount));
+ if(nextStart===start)return;
+ p=nextStart+Math.floor(count/2);
+ pos.value=slider.value=p+1;variants.value=rows[p][10]?String(p):'';
+ showDepth(p);draw();extendDrag();
+}
+function edgeScroll(){
+ const x=drag.x-cv.getBoundingClientRect().left;
+ const left=origin-step/2,right=left+(end-start)*step;
+ const edge=Math.min(30,(right-left)/4);
+ if(x<left+edge)panDrag(-Math.min(12,Math.ceil((left+edge-x)/4)));
+ else if(x>right-edge)panDrag(Math.min(12,Math.ceil((x-right+edge)/4)));
+}
 cv.onpointerdown=e=>{
- const i=index(e);
- if(e.button!==0||i<start||i>=end)return;
+ const i=indexAt(e.clientX);
+ if(drag||e.button!==0||i<start||i>=end)return;
  cv.focus({preventScroll:true});cv.setPointerCapture(e.pointerId);
- drag={id:e.pointerId,i};
+ drag={id:e.pointerId,i,x:e.clientX,timer:null};
 };
 cv.onpointermove=e=>{
- const i=index(e);
  if(drag&&drag.id===e.pointerId){
-   const j=Math.max(start,Math.min(end-1,i));
-   setRange(Math.min(drag.i,j),Math.max(drag.i,j));draw();
+   if(e.clientX!==drag.x&&drag.timer===null)drag.timer=setInterval(edgeScroll,75);
+   drag.x=e.clientX;extendDrag();
  }
+ const i=indexAt(e.clientX);
  info(i>=start&&i<end?i:p);
 };
+cv.addEventListener('wheel',e=>{
+ if(!drag||e.ctrlKey)return;
+ const delta=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;
+ if(!delta)return;
+ e.preventDefault();
+ panDrag(Math.sign(delta)*Math.max(1,Math.floor((end-start)/4)));
+},{passive:false});
 cv.onpointerup=e=>{
  if(!drag||e.pointerId!==drag.id)return;
- const i=drag.i,j=Math.max(start,Math.min(end-1,index(e)));
- drag=null;
+ const i=drag.i,j=Math.max(start,Math.min(end-1,indexAt(e.clientX)));
+ clearInterval(drag.timer);drag=null;
  if(j===i)pick(i);
  else{
    setRange(Math.min(i,j),Math.max(i,j));
    draw();selectReference();
  }
 };
-cv.onpointercancel=()=>{drag=null;setRange(p,p);draw()};
+cv.onpointercancel=cv.onlostpointercapture=e=>{
+ if(!drag||drag.id!==e.pointerId)return;
+ clearInterval(drag.timer);drag=null;setRange(p,p);draw();
+};
 cv.onpointerleave=()=>info(p);
 
 cv.onkeydown=e=>{
