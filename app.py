@@ -1824,7 +1824,7 @@ def _sidebar() -> dict[str, object]:
                     linear-gradient(155deg, #172EAE 0%, #4A38D0 53%, #A978EE 100%);
             }
             [data-testid="stSidebar"] [data-testid="stSidebarContent"] {
-                padding-bottom:1rem;
+                padding-bottom:210px;
             }
             [data-testid="stSidebar"] h1,
             [data-testid="stSidebar"] h2,
@@ -1859,8 +1859,12 @@ def _sidebar() -> dict[str, object]:
             [data-testid="stSidebar"] [data-testid="stButton"] button[kind="primary"] p {
                 color:#2639A7;
             }
+            [data-testid="stSidebar"] .st-key-sidebar_analysis_settings {
+                position:fixed; left:1.5rem; bottom:6.6rem; width:220px;
+                z-index:1000;
+            }
             .sidebar-brand-footer {
-                margin:2rem auto 0; width:100%; max-width:220px;
+                position:fixed; left:1.5rem; bottom:1rem; width:220px;
                 box-sizing:border-box; z-index:999; padding:4px 8px;
                 background:transparent; border:0; box-shadow:none;
             }
@@ -1902,6 +1906,7 @@ def _sidebar() -> dict[str, object]:
         )
         st.button(
             "⚙ Analysis settings",
+            key="sidebar_analysis_settings",
             type="primary" if in_settings else "secondary",
             use_container_width=True,
             on_click=_open_settings_page,
